@@ -929,17 +929,11 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html =>
       h.div(
         [h.Class('flex flex-col gap-2')],
         [
-          h.h2([h.Id('agents-heading'), h.Class('label')], ['Agents']),
-          h.p(
-            [],
-            [
-              'Let an AI agent manage your songs, lyrics, takes and albums for you.',
-            ],
-          ),
+          h.h2([h.Id('agents-heading'), h.Class('sr-only')], ['Agents']),
           h.p(
             [h.Class('text-sm text-ink-soft')],
             [
-              'Each agent gets its own key. A key acts as you, with full control, so only give it to agents you trust. You can revoke it any time.',
+              'Let an AI agent manage your songs, lyrics, takes and albums. Each agent gets its own key with full control, so only give one to agents you trust. Revoke it any time.',
             ],
           ),
         ],

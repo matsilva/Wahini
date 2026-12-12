@@ -9,7 +9,7 @@ import { describeFailure, withApi } from '../api'
 import { appVersion, changelogUrl } from '../appVersion'
 import { streamRouter } from '../route'
 import { Fan, Profile } from '../shared/domain'
-import { asyncView, formatDate, pageHeaderView } from '../ui'
+import { asyncView, formatDate } from '../ui'
 import * as AgentAccess from './agentAccess'
 
 // MODEL
@@ -24,7 +24,12 @@ export const ProfileForm = defineTaggedUnion({
 })
 export type ProfileForm = typeof ProfileForm.Type
 
+export const Section = Schema.Literals(['Profile', 'Fans', 'Agents'])
+export type Section = typeof Section.Type
+
 export const Model = Schema.Struct({
+  section: Section,
+  savedProfile: Schema.Option(Profile),
   profile: ProfileForm,
   maybeSavedNotice: Schema.Option(Schema.String),
   fans: FansData.schema,
@@ -35,6 +40,7 @@ export type Model = typeof Model.Type
 // MESSAGE
 
 export const Message = defineMessageUnion({
+  SelectedSection: { section: Section },
   ChangedName: { value: Schema.String },
   ChangedTagline: { value: Schema.String },
   SubmittedProfile: {},
@@ -99,6 +105,8 @@ export const init = (): Update.Return<Model, Message> => {
   const agentAccessInit = AgentAccess.init()
   return {
     model: {
+      section: 'Profile',
+      savedProfile: Option.none(),
       profile: ProfileForm.Loading(),
       maybeSavedNotice: Option.none(),
       fans: FansData.Loading(),
@@ -147,6 +155,9 @@ const foldAgentAccess = Update.foldChild({
 
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
+    SelectedSection: ({ section }) => ({
+      model: modifyFields(model, { section: () => section }),
+    }),
     ChangedName: ({ value }) => ({
       model: editing(model, form => ({ ...form, name: value })),
     }),
@@ -179,6 +190,7 @@ export const update = (model: Model, message: Message) =>
         : { model },
     SucceededLoadProfile: ({ profile }) => ({
       model: modifyFields(model, {
+        savedProfile: () => Option.some(profile),
         profile: () => ProfileForm.Editing(profile),
       }),
     }),
@@ -189,9 +201,9 @@ export const update = (model: Model, message: Message) =>
     }),
     SucceededSaveProfile: ({ profile }) => ({
       model: modifyFields(model, {
+        savedProfile: () => Option.some(profile),
         profile: () => ProfileForm.Editing(profile),
-        maybeSavedNotice: () =>
-          Option.some('Saved. Your public page is updated.'),
+        maybeSavedNotice: () => Option.some('Saved · public page updated'),
       }),
     }),
     FailedSaveProfile: ({ reason }) =>
@@ -221,51 +233,126 @@ export const update = (model: Model, message: Message) =>
   })
 
 // VIEW
+// Device face (see AGENTS.md "Layout rules"): the display shows who you are
+// on your public page and the counts that matter; one section shows at a
+// time below it, so nothing important ends up a long scroll away.
 
 const profileFormView = (
+  model: Model,
   name: string,
   tagline: string,
   isSaving: boolean,
-  model: Model,
   h: HtmlBuilder<Message>,
-): Html =>
-  h.form(
-    [h.Class('flex flex-col gap-4'), h.OnSubmit(Message.SubmittedProfile())],
+): Html => {
+  const isDirty = Option.match(model.savedProfile, {
+    onNone: () => true,
+    onSome: saved => saved.name !== name || saved.tagline !== tagline,
+  })
+  return h.form(
     [
-      h.label(
-        [h.Class('label'), h.For('profile-name')],
-        ['Artist or band name'],
-      ),
-      h.input([
-        h.Id('profile-name'),
-        h.Class('field text-xl'),
-        h.Value(name),
-        h.OnInput(value => Message.ChangedName({ value })),
-      ]),
-      h.label([h.Class('label'), h.For('profile-tagline')], ['Tagline']),
-      h.textarea([
-        h.Id('profile-tagline'),
-        h.Class('field min-h-24'),
-        h.Placeholder('A line about the music'),
-        h.Value(tagline),
-        h.OnInput(value => Message.ChangedTagline({ value })),
-      ]),
+      h.Class('panel flex flex-col gap-4 p-4'),
+      h.OnSubmit(Message.SubmittedProfile()),
+    ],
+    [
       h.div(
-        [h.Class('flex flex-wrap items-center gap-3')],
+        [h.Class('flex flex-col gap-1.5')],
+        [
+          h.label(
+            [h.Class('label'), h.For('profile-name')],
+            ['Artist or band name'],
+          ),
+          h.input([
+            h.Id('profile-name'),
+            h.Class('field text-lg'),
+            h.Value(name),
+            h.Autocomplete('off'),
+            h.OnInput(value => Message.ChangedName({ value })),
+          ]),
+        ],
+      ),
+      h.div(
+        [h.Class('flex flex-col gap-1.5')],
+        [
+          h.label([h.Class('label'), h.For('profile-tagline')], ['Tagline']),
+          h.input([
+            h.Id('profile-tagline'),
+            h.Class('field'),
+            h.Placeholder('One line about the music'),
+            h.Value(tagline),
+            h.Autocomplete('off'),
+            h.OnInput(value => Message.ChangedTagline({ value })),
+          ]),
+        ],
+      ),
+      h.div(
+        [h.Class('flex items-center gap-3')],
         [
           h.button(
-            [h.Type('submit'), h.Class('key key-signal'), h.Disabled(isSaving)],
+            [
+              h.Type('submit'),
+              h.Class('key key-signal'),
+              h.Disabled(isSaving || !isDirty),
+            ],
             [isSaving ? 'Saving…' : 'Save'],
           ),
-          h.a([h.Href(streamRouter()), h.Class('key')], ['View public page']),
           Option.match(model.maybeSavedNotice, {
-            onNone: () => h.empty,
-            onSome: notice =>
+            onNone: () =>
               h.span(
-                [h.Class('text-sm text-ink-soft'), h.AriaLive('polite')],
-                [notice],
+                [h.Class('label')],
+                [isDirty ? 'Unsaved changes' : 'Shown on your public page'],
               ),
+            onSome: notice =>
+              h.span([h.Class('label'), h.AriaLive('polite')], [notice]),
           }),
+        ],
+      ),
+    ],
+  )
+}
+
+const mailingLine = (fan: Fan): Option.Option<string> =>
+  Option.map(fan.maybeMailingAddress, address =>
+    [address.city, address.country].filter(part => part !== '').join(', '),
+  )
+
+const fanRowView = (fan: Fan, h: HtmlBuilder<Message>): Html =>
+  h.keyed('li')(
+    fan.id,
+    [h.Class('flex flex-col gap-0.5 py-3')],
+    [
+      h.div(
+        [h.Class('flex items-baseline justify-between gap-3')],
+        [
+          h.span([h.Class('min-w-0 truncate font-medium')], [fan.fullName]),
+          h.span(
+            [
+              h.Class(
+                'shrink-0 font-mono text-[10px] uppercase tracking-[0.15em] text-ink-faint',
+              ),
+            ],
+            [`Joined ${formatDate(fan.createdAt)}`],
+          ),
+        ],
+      ),
+      h.a(
+        [
+          h.Href(`mailto:${fan.email}`),
+          h.Class('truncate text-sm text-ink-soft hover:text-signal'),
+        ],
+        [fan.email],
+      ),
+      h.span(
+        [
+          h.Class(
+            'truncate font-mono text-[10px] uppercase tracking-[0.15em] text-ink-faint',
+          ),
+        ],
+        [
+          [
+            `@${fan.username}`,
+            ...Option.toArray(fan.maybePhone),
+            ...Option.toArray(mailingLine(fan)),
+          ].join(' · '),
         ],
       ),
     ],
@@ -274,132 +361,170 @@ const profileFormView = (
 const fansView = (fans: ReadonlyArray<Fan>, h: HtmlBuilder<Message>): Html =>
   Array.match(fans, {
     onEmpty: () =>
-      h.p(
-        [h.Class('label py-6 text-center')],
-        ['No fans yet — share your page'],
+      h.div(
+        [h.Class('panel flex flex-col items-center gap-3 px-4 py-12')],
+        [
+          h.p([h.Class('label')], ['No fans yet']),
+          h.a(
+            [h.Href(streamRouter()), h.Class('key')],
+            ['Share your public page →'],
+          ),
+        ],
       ),
     onNonEmpty: nonEmptyFans =>
-      h.div(
-        [h.Class('overflow-x-auto')],
+      h.section(
+        [h.Class('panel px-4 py-1')],
         [
-          h.table(
-            [h.Class('w-full text-left text-sm')],
-            [
-              h.thead(
-                [],
-                [
-                  h.tr(
-                    [h.Class('label')],
-                    Array.map(
-                      ['Name', 'Username', 'Email', 'Phone', 'Mail', 'Joined'],
-                      heading =>
-                        h.th([h.Class('py-2 pr-4 font-normal')], [heading]),
-                    ),
-                  ),
-                ],
-              ),
-              h.tbody(
-                [h.Class('divide-y divide-alu-dark')],
-                Array.map(nonEmptyFans, fan =>
-                  h.keyed('tr')(
-                    fan.id,
-                    [],
-                    [
-                      h.td([h.Class('py-2 pr-4')], [fan.fullName]),
-                      h.td(
-                        [h.Class('py-2 pr-4 font-mono text-xs')],
-                        [fan.username],
-                      ),
-                      h.td([h.Class('py-2 pr-4')], [fan.email]),
-                      h.td(
-                        [h.Class('py-2 pr-4')],
-                        [Option.getOrElse(fan.maybePhone, () => '—')],
-                      ),
-                      h.td(
-                        [h.Class('py-2 pr-4')],
-                        [
-                          Option.match(fan.maybeMailingAddress, {
-                            onNone: () => '—',
-                            onSome: address =>
-                              `${address.city}${address.country === '' ? '' : `, ${address.country}`}`,
-                          }),
-                        ],
-                      ),
-                      h.td(
-                        [h.Class('py-2 pr-4 text-ink-soft')],
-                        [formatDate(fan.createdAt)],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+          h.ul(
+            [h.Class('divide-y divide-alu-dark')],
+            Array.map(nonEmptyFans, fan => fanRowView(fan, h)),
           ),
         ],
       ),
   })
 
-const versionView = (h: HtmlBuilder<Message>): Html =>
-  h.p(
-    [h.Class('label text-center')],
-    [
-      `Audetic Takes v${appVersion} · `,
-      h.a(
-        [
-          h.Href(changelogUrl),
-          h.Target('_blank'),
-          h.Rel('noopener noreferrer'),
-          h.Class('underline underline-offset-2 hover:text-signal'),
-        ],
-        ['What’s new'],
-      ),
-    ],
-  )
+const keyCount = (model: Model): Option.Option<number> =>
+  Option.map(AsyncData.getData(model.agentAccess.keys), keys => keys.length)
 
-export const view = Submodel.defineView<Model, Message>((model, h): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-6')],
+const fanCount = (model: Model): Option.Option<number> =>
+  Option.map(AsyncData.getData(model.fans), fans => fans.length)
+
+const displayView = (model: Model, h: HtmlBuilder<Message>): Html => {
+  const shown = ProfileForm.match(model.profile, {
+    Editing: ({ name, tagline }) => Option.some({ name, tagline }),
+    Saving: ({ name, tagline }) => Option.some({ name, tagline }),
+    Loading: () => Option.none(),
+    Failed: () => Option.none(),
+  })
+  return h.header(
+    [h.Class('lcd flex flex-col gap-3 p-4')],
     [
-      pageHeaderView('Studio', 'Settings', [], h),
-      h.section(
-        [h.Class('panel flex flex-col gap-4 p-4 sm:p-5')],
+      h.div(
         [
-          h.h2([h.Class('label')], ['Public profile']),
-          ProfileForm.match(model.profile, {
-            Loading: () => h.p([h.Class('label')], ['Loading…']),
-            Failed: ({ reason }) =>
-              h.p([h.Role('alert'), h.Class('text-signal')], [reason]),
-            Editing: ({ name, tagline }) =>
-              profileFormView(name, tagline, false, model, h),
-            Saving: ({ name, tagline }) =>
-              profileFormView(name, tagline, true, model, h),
-          }),
+          h.Class(
+            'flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.2em]',
+          ),
+        ],
+        [
+          h.span(
+            [h.Class('text-lcd-dim')],
+            [
+              'Setup · ',
+              h.a(
+                [
+                  h.Href(changelogUrl),
+                  h.Target('_blank'),
+                  h.Rel('noopener noreferrer'),
+                  h.Class('hover:text-signal'),
+                  h.Title('What’s new'),
+                ],
+                [`v${appVersion} ↗`],
+              ),
+            ],
+          ),
+          h.a(
+            [h.Href(streamRouter()), h.Class('text-lcd-dim hover:text-signal')],
+            ['Public page →'],
+          ),
         ],
       ),
-      h.section(
-        [h.Class('panel flex flex-col gap-4 p-4 sm:p-5')],
+      h.div(
+        [h.Class('flex flex-col gap-1')],
         [
-          h.div(
-            [h.Class('flex items-baseline justify-between')],
+          h.h1(
             [
-              h.h2([h.Class('label')], ['Fans']),
-              Option.match(AsyncData.getData(model.fans), {
-                onNone: () => h.empty,
-                onSome: fans =>
-                  h.span([h.Class('label')], [`${fans.length} total`]),
+              h.Class(
+                'font-sans text-2xl font-medium leading-tight tracking-tight',
+              ),
+            ],
+            [
+              Option.match(shown, {
+                onNone: () => '—',
+                onSome: ({ name }) => (name === '' ? 'Untitled artist' : name),
               }),
             ],
           ),
-          asyncView(model.fans, fans => fansView(fans, h), h),
+          Option.match(shown, {
+            onNone: () => h.empty,
+            onSome: ({ tagline }) =>
+              tagline === ''
+                ? h.p([h.Class('text-sm opacity-40')], ['No tagline yet'])
+                : h.p([h.Class('text-sm opacity-70')], [tagline]),
+          }),
         ],
       ),
-      h.submodel({
-        slotId: 'agent-access',
-        model: model.agentAccess,
-        view: AgentAccess.view,
-        toParentMessage: toGotAgentAccessMessage,
-      }),
-      versionView(h),
+    ],
+  )
+}
+
+const sectionsView = (model: Model, h: HtmlBuilder<Message>): Html => {
+  const countOf: Record<Section, string> = {
+    Profile: '',
+    Fans: Option.match(fanCount(model), {
+      onNone: () => '',
+      onSome: n => `${n}`,
+    }),
+    Agents: Option.match(keyCount(model), {
+      onNone: () => '',
+      onSome: n => `${n}`,
+    }),
+  }
+  return h.div(
+    [
+      h.Class('grid grid-cols-3 gap-1 rounded-xl border border-alu-dark p-1'),
+      h.Role('tablist'),
+    ],
+    Array.map(['Profile', 'Fans', 'Agents'] as const, section =>
+      h.button(
+        [
+          h.Type('button'),
+          h.Role('tab'),
+          h.AriaSelected(model.section === section),
+          h.Class(
+            `flex items-center justify-center gap-2 rounded-lg py-2 font-mono text-[11px] uppercase tracking-[0.2em] ${
+              model.section === section
+                ? 'bg-ink text-lcd-ink'
+                : 'text-ink-soft hover:text-ink'
+            }`,
+          ),
+          h.OnClick(Message.SelectedSection({ section })),
+        ],
+        [
+          section,
+          countOf[section] === ''
+            ? h.empty
+            : h.span([h.Class('opacity-60')], [countOf[section]]),
+        ],
+      ),
+    ),
+  )
+}
+
+export const view = Submodel.defineView<Model, Message>((model, h): Html =>
+  h.div(
+    [h.Class('flex flex-col gap-3')],
+    [
+      displayView(model, h),
+      sectionsView(model, h),
+      model.section === 'Profile'
+        ? ProfileForm.match(model.profile, {
+            Loading: () =>
+              h.p([h.Class('label py-6 text-center')], ['Loading…']),
+            Failed: ({ reason }) =>
+              h.p([h.Role('alert'), h.Class('text-signal')], [reason]),
+            Editing: ({ name, tagline }) =>
+              profileFormView(model, name, tagline, false, h),
+            Saving: ({ name, tagline }) =>
+              profileFormView(model, name, tagline, true, h),
+          })
+        : model.section === 'Fans'
+          ? asyncView(model.fans, fans => fansView(fans, h), h)
+          : h.submodel({
+              slotId: 'agent-access',
+              model: model.agentAccess,
+              view: AgentAccess.view,
+              toParentMessage: toGotAgentAccessMessage,
+            }),
     ],
   ),
 )

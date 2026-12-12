@@ -25,33 +25,6 @@ export const asyncView = <A, Message>(
       ),
   })
 
-export const pageHeaderView = <Message>(
-  eyebrow: string,
-  title: string,
-  actions: ReadonlyArray<Html>,
-  h: HtmlBuilder<Message>,
-): Html =>
-  h.header(
-    [h.Class('flex flex-wrap items-end justify-between gap-4')],
-    [
-      h.div(
-        [h.Class('min-w-0')],
-        [
-          h.p([h.Class('label')], [eyebrow]),
-          h.h1(
-            [
-              h.Class(
-                'truncate text-3xl font-medium tracking-tight sm:text-4xl',
-              ),
-            ],
-            [title],
-          ),
-        ],
-      ),
-      h.div([h.Class('flex flex-wrap gap-2')], actions),
-    ],
-  )
-
 const statusTone: Record<ReleaseStatus, string> = {
   Private: 'text-ink-faint',
   Shadow: 'text-ink-soft',
