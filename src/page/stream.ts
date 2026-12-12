@@ -6,7 +6,7 @@ import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, withApi } from '../api'
 import { Track } from '../player'
-import { joinRouter, signInRouter } from '../route'
+import { joinRouter } from '../route'
 import {
   Catalog,
   PublicTrack,
@@ -153,7 +153,7 @@ const trackView = (
           h.button(
             [
               h.Type('button'),
-              h.Class('group flex w-full items-center gap-4 py-3 text-left'),
+              h.Class('group flex w-full items-center gap-3 py-2 text-left'),
               h.OnClick(Message.ClickedPlay({ takeId })),
             ],
             [
@@ -173,7 +173,7 @@ const trackView = (
                 ['▶'],
               ),
               h.span(
-                [h.Class('flex-1 truncate text-lg group-hover:text-signal')],
+                [h.Class('flex-1 truncate group-hover:text-signal')],
                 [title],
               ),
               h.span(
@@ -193,12 +193,12 @@ const trackView = (
       h.keyed('li')(
         songId,
         [
-          h.Class('flex items-center gap-4 py-3 text-ink-faint'),
+          h.Class('flex items-center gap-3 py-2 text-ink-faint'),
           h.AriaDisabled(true),
         ],
         [
           h.span([h.Class('w-6 font-mono text-xs')], [indexLabel(index)]),
-          h.span([h.Class('flex-1 truncate text-lg')], [title]),
+          h.span([h.Class('flex-1 truncate')], [title]),
           h.span([h.Class('chip')], ['Soon']),
         ],
       ),
@@ -213,33 +213,21 @@ const trackListView = (
     Array.map(tracks, (track, index) => trackView(track, index, h)),
   )
 
+// NOTE: One slim line under the music. The nav already offers Sign in.
 const fanCallView = (viewer: Viewer, h: HtmlBuilder<Message>): Html =>
   viewer._tag === 'Visitor'
-    ? h.section(
-        [h.Class('lcd flex flex-wrap items-center justify-between gap-4 p-5')],
+    ? h.a(
         [
-          h.div(
-            [],
-            [
-              h.p(
-                [h.Class('text-[11px] tracking-[0.2em] text-signal')],
-                ['JOIN THE LIST'],
-              ),
-              h.p(
-                [h.Class('text-lg text-lcd-ink')],
-                ['Be first to hear new songs, drops and shows.'],
-              ),
-            ],
+          h.Href(joinRouter()),
+          h.Class(
+            'group flex items-center justify-between gap-3 border-t border-alu-dark pt-3',
           ),
-          h.div(
-            [h.Class('flex gap-2')],
-            [
-              h.a(
-                [h.Href(joinRouter()), h.Class('key key-signal')],
-                ['Become a fan'],
-              ),
-              h.a([h.Href(signInRouter()), h.Class('key')], ['Sign in']),
-            ],
+        ],
+        [
+          h.span([h.Class('text-sm text-ink-soft')], ['Hear new songs first']),
+          h.span(
+            [h.Class('label group-hover:text-signal')],
+            ['Become a fan →'],
           ),
         ],
       )
@@ -254,53 +242,55 @@ const catalogView = (
     Array.isReadonlyArrayEmpty(catalog.albums) &&
     Array.isReadonlyArrayEmpty(catalog.singles)
   return h.div(
-    [h.Class('flex flex-col gap-8')],
+    [h.Class('flex flex-col gap-4')],
     [
       h.header(
-        [h.Class('flex flex-col gap-3 pt-6')],
+        [h.Class('flex items-end justify-between gap-3 pt-2')],
         [
-          h.p([h.Class('label')], ['Now streaming']),
-          h.h1(
+          h.div(
+            [h.Class('min-w-0')],
             [
-              h.Class(
-                'text-5xl font-medium leading-none tracking-tighter sm:text-7xl',
+              h.p([h.Class('label')], ['Now streaming']),
+              h.h1(
+                [
+                  h.Class(
+                    'truncate text-2xl font-medium leading-tight tracking-tight sm:text-3xl',
+                  ),
+                ],
+                [catalog.profile.name],
               ),
+              catalog.profile.tagline === ''
+                ? h.empty
+                : h.p(
+                    [h.Class('truncate text-sm text-ink-soft')],
+                    [catalog.profile.tagline],
+                  ),
             ],
-            [catalog.profile.name],
           ),
-          catalog.profile.tagline === ''
-            ? h.empty
-            : h.p(
-                [h.Class('max-w-xl text-lg text-ink-soft')],
-                [catalog.profile.tagline],
-              ),
           isEmpty
             ? h.empty
             : h.button(
                 [
                   h.Type('button'),
-                  h.Class('key key-signal mt-2 self-start'),
+                  h.Class('key key-signal size-12 shrink-0 px-0'),
+                  h.AriaLabel('Play all'),
                   h.OnClick(Message.ClickedPlayEverything()),
                 ],
-                ['▶ Play'],
+                ['▶'],
               ),
         ],
       ),
-      fanCallView(viewer, h),
       isEmpty
         ? h.p([h.Class('label py-10 text-center')], ['New music soon'])
         : h.empty,
       ...Array.map(catalog.albums, ({ album, tracks }) =>
         h.section(
-          [h.Class('panel p-4 sm:p-6'), h.AriaLabel(album.title)],
+          [h.Class('panel px-4 py-3'), h.AriaLabel(album.title)],
           [
             h.div(
-              [h.Class('mb-2 flex items-baseline justify-between gap-3')],
+              [h.Class('flex items-baseline justify-between gap-3')],
               [
-                h.h2(
-                  [h.Class('text-2xl font-medium tracking-tight')],
-                  [album.title],
-                ),
+                h.h2([h.Class('font-medium tracking-tight')], [album.title]),
                 h.span([h.Class('label')], [`${tracks.length} tracks`]),
               ],
             ),
@@ -311,15 +301,13 @@ const catalogView = (
       Array.isReadonlyArrayEmpty(catalog.singles)
         ? h.empty
         : h.section(
-            [h.Class('panel p-4 sm:p-6'), h.AriaLabel('Singles')],
+            [h.Class('panel px-4 py-3'), h.AriaLabel('Singles')],
             [
-              h.h2(
-                [h.Class('mb-2 text-2xl font-medium tracking-tight')],
-                ['Singles'],
-              ),
+              h.h2([h.Class('font-medium tracking-tight')], ['Singles']),
               trackListView(catalog.singles, h),
             ],
           ),
+      fanCallView(viewer, h),
     ],
   )
 }
