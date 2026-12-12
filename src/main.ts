@@ -714,6 +714,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Html =>
         slotId: 'song',
         model: page,
         view: Song.view,
+        viewInputs: { isPlayerActive: model.player.queue.length > 0 },
         toParentMessage: message => Message.GotSongMessage({ message }),
       }),
     Stream: ({ page }) => {
