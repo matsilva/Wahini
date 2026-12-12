@@ -214,20 +214,16 @@ const trackListView = (
   )
 
 // NOTE: One slim line under the music. The nav already offers Sign in.
+// NOTE: Lives in the display's top row, so a visitor sees it first.
 const fanCallView = (viewer: Viewer, h: HtmlBuilder<Message>): Html =>
   viewer._tag === 'Visitor'
     ? h.a(
         [
           h.Href(joinRouter()),
-          h.Class('group flex items-center justify-between gap-3 px-1'),
+          h.Class('text-lcd-ink hover:text-signal'),
+          h.Title('Hear new songs first'),
         ],
-        [
-          h.span([h.Class('text-sm text-ink-soft')], ['Hear new songs first']),
-          h.span(
-            [h.Class('label group-hover:text-signal')],
-            ['Become a fan →'],
-          ),
-        ],
+        ['Become a fan →'],
       )
     : h.empty
 
@@ -268,6 +264,7 @@ const meterView = (seed: string, h: HtmlBuilder<Message>): Html => {
 const catalogView = (
   catalog: Catalog,
   viewer: Viewer,
+  isPlayerActive: boolean,
   h: HtmlBuilder<Message>,
 ): Html => {
   const isEmpty =
@@ -321,7 +318,7 @@ const catalogView = (
                   'Now streaming',
                 ],
               ),
-              isEmpty ? h.empty : h.span([h.Class('opacity-60')], [stats]),
+              fanCallView(viewer, h),
             ],
           ),
           meterView(catalog.profile.name, h),
@@ -341,6 +338,16 @@ const catalogView = (
                 : h.p(
                     [h.Class('mt-1 text-sm opacity-70')],
                     [catalog.profile.tagline],
+                  ),
+              isEmpty
+                ? h.empty
+                : h.p(
+                    [
+                      h.Class(
+                        'mt-2 text-[11px] uppercase tracking-[0.2em] opacity-60',
+                      ),
+                    ],
+                    [stats],
                   ),
             ],
           ),
@@ -373,32 +380,42 @@ const catalogView = (
               trackListView(catalog.singles, h),
             ],
           ),
-      // DOCK: the main control sits at the bottom, in thumb reach.
-      h.div(
-        [h.Class('mt-auto flex flex-col gap-3 pt-2')],
-        [
-          isEmpty || playableCount === 0
-            ? h.empty
-            : h.button(
+      // DOCK: Play all stays in thumb reach while the list scrolls (sticky).
+      // Once something plays, the player bar takes this spot with its own
+      // transport, so the dock steps aside.
+      isEmpty || playableCount === 0 || isPlayerActive
+        ? h.empty
+        : h.div(
+            [
+              h.Class(
+                'sticky bottom-0 z-10 -mx-4 mt-auto border-t border-alu-dark/70 bg-alu/85 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur',
+              ),
+            ],
+            [
+              h.button(
                 [
                   h.Type('button'),
-                  h.Class('key key-signal h-14 w-full text-sm'),
+                  h.Class('key key-signal h-12 w-full text-sm'),
                   h.OnClick(Message.ClickedPlayEverything()),
                 ],
                 ['▶ Play all'],
               ),
-          fanCallView(viewer, h),
-        ],
-      ),
+            ],
+          ),
     ],
   )
 }
 
 export interface ViewInputs {
   readonly viewer: Viewer
+  readonly isPlayerActive: boolean
 }
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { viewer }, h): Html =>
-    asyncView(model.catalog, catalog => catalogView(catalog, viewer, h), h),
+  (model, { viewer, isPlayerActive }, h): Html =>
+    asyncView(
+      model.catalog,
+      catalog => catalogView(catalog, viewer, isPlayerActive, h),
+      h,
+    ),
 )

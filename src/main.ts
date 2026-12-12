@@ -721,7 +721,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Html =>
         slotId: 'stream',
         model: page,
         view: Stream_.view,
-        viewInputs: { viewer },
+        viewInputs: { viewer, isPlayerActive: model.player.queue.length > 0 },
         toParentMessage: message => Message.GotStreamMessage({ message }),
       })
     },
