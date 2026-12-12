@@ -22,7 +22,6 @@ import { defineTaggedUnion } from 'foldkit/schema'
 import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, uploadTake, withApi } from './api'
-import { libraryRouter } from './route'
 import { SongId, type SongWithTakes, formatDuration } from './shared/domain'
 import * as Stash from './stash'
 import { StashedTake } from './stash'
@@ -870,8 +869,13 @@ export const streamTicks = Stream.tick(TICK_INTERVAL).pipe(
 )
 
 // VIEW
+// Device face (see AGENTS.md "Layout rules"). The recorder is for one-handed
+// capture in the field: the display fills the top (state, time, level), and
+// the transport sits at the bottom in thumb reach. Ready shows one button;
+// pause and stop appear only while a take is rolling. After a take, the save
+// choices sit right under the display, high enough to stay above a keyboard.
 
-const LEVEL_BARS = 24
+const LEVEL_BARS = 32
 
 const levelMeterView = (
   level: number,
@@ -880,18 +884,18 @@ const levelMeterView = (
 ): Html => {
   const litBars = Math.round(Math.sqrt(level) * LEVEL_BARS)
   return h.div(
-    [h.Class('flex h-6 items-end gap-[3px]'), h.AriaHidden(true)],
+    [h.Class('flex h-14 items-end gap-[3px]'), h.AriaHidden(true)],
     Array.makeBy(LEVEL_BARS, index => {
       const isLit = isLive && index < litBars
       const tone =
-        index >= LEVEL_BARS - 3
+        index >= LEVEL_BARS - 4
           ? 'bg-signal'
-          : index >= LEVEL_BARS - 8
+          : index >= LEVEL_BARS - 10
             ? 'bg-lcd-ink'
             : 'bg-go'
       return h.span([
-        h.Class(`w-full rounded-[1px] ${isLit ? tone : 'bg-lcd-dim/30'}`),
-        h.Style({ height: `${30 + (index / LEVEL_BARS) * 70}%` }),
+        h.Class(`w-full rounded-[1px] ${isLit ? tone : 'bg-lcd-dim/25'}`),
+        h.Style({ height: `${20 + (index / LEVEL_BARS) * 80}%` }),
       ])
     }),
   )
@@ -899,31 +903,62 @@ const levelMeterView = (
 
 const statusWord = (deck: Deck): string =>
   Deck.match(deck, {
-    Ready: () => 'READY',
-    Arming: () => 'ARMING',
-    Recording: () => '● REC',
-    Paused: () => 'PAUSE',
-    Stopping: () => 'SAVING',
-    Captured: () => 'CAPTURED',
-    MicBlocked: () => 'NO MIC',
+    Ready: () => 'Ready',
+    Arming: () => 'Arming',
+    Recording: () => '● Rec',
+    Paused: () => 'Paused',
+    Stopping: () => 'Saving',
+    Captured: () => 'Captured',
+    MicBlocked: () => 'No mic',
   })
 
 const targetLine = (model: Model): string =>
-  Option.match(model.maybePresetSongId, {
-    onNone: () => '→ NEW IDEA',
-    onSome: songId =>
-      `→ ${Option.getOrElse(findSongTitle(model, songId), () => 'SONG').toUpperCase()}`,
+  model.deck._tag === 'Captured'
+    ? 'Not saved yet'
+    : Option.match(model.maybePresetSongId, {
+        onNone: () => '→ New idea',
+        onSome: songId =>
+          `→ ${Option.getOrElse(findSongTitle(model, songId), () => 'Song')}`,
+      })
+
+const hintLine = (model: Model): string =>
+  Deck.match(model.deck, {
+    Ready: () => 'Tap to record',
+    Arming: () => 'Opening the microphone…',
+    Recording: () => 'Tap ■ to finish',
+    Paused: () => 'Tap ● to keep recording',
+    Stopping: () => 'Finishing the take…',
+    Captured: ({ step }) =>
+      SaveStep.match(step, {
+        Choosing: () => 'Keep it: new song, or add it to one',
+        NamingSong: () => 'Name the new song',
+        PickingSong: () => 'Pick a song',
+        Confirming: ({ title }) => `Add to ${title}?`,
+        Saving: () => 'Uploading…',
+        Failed: () => 'Kept on this device until it uploads',
+      }),
+    MicBlocked: () => 'Allow the microphone, then tap record',
   })
 
-const screenView = (model: Model, h: HtmlBuilder<Message>): Html => {
+const screenView = (
+  model: Model,
+  isCompact: boolean,
+  h: HtmlBuilder<Message>,
+): Html => {
   const isLive = model.deck._tag === 'Recording'
-  return h.div(
-    [h.Class('lcd flex flex-col gap-3 p-4')],
+  const unsavedCount = model.stashed.length
+  return h.section(
+    [
+      h.Class(
+        `lcd flex flex-col gap-4 p-4 ${isCompact ? '' : 'min-h-64 flex-1'}`,
+      ),
+      h.AriaLabel('Recorder display'),
+    ],
     [
       h.div(
         [
           h.Class(
-            'flex items-center justify-between text-[11px] tracking-[0.2em]',
+            'flex items-center justify-between gap-4 text-[11px] uppercase tracking-[0.2em]',
           ),
         ],
         [
@@ -931,88 +966,142 @@ const screenView = (model: Model, h: HtmlBuilder<Message>): Html => {
             [h.Class(isLive ? 'text-signal' : 'text-lcd-dim')],
             [statusWord(model.deck)],
           ),
-          h.span([h.Class('truncate pl-4 text-lcd-dim')], [targetLine(model)]),
+          h.span(
+            [h.Class('min-w-0 truncate text-lcd-dim')],
+            [targetLine(model)],
+          ),
         ],
       ),
-      h.p(
+      h.div(
         [
           h.Class(
-            'text-6xl font-light tabular-nums tracking-tight text-lcd-ink sm:text-7xl',
+            `flex flex-col justify-center gap-1 ${isCompact ? '' : 'flex-1'}`,
           ),
-          h.AriaLive('polite'),
         ],
-        [formatDuration(elapsedMs(model))],
+        [
+          h.p(
+            [
+              h.Class(
+                `font-light tabular-nums tracking-tight text-lcd-ink ${isCompact ? 'text-5xl' : 'text-7xl sm:text-8xl'}`,
+              ),
+              h.AriaLive('polite'),
+            ],
+            [formatDuration(elapsedMs(model))],
+          ),
+          isCompact
+            ? h.empty
+            : h.p(
+                [
+                  h.Class(
+                    'text-[11px] uppercase tracking-[0.2em] text-lcd-dim',
+                  ),
+                ],
+                [hintLine(model)],
+              ),
+        ],
       ),
-      levelMeterView(model.level, isLive, h),
+      isCompact ? h.empty : levelMeterView(model.level, isLive, h),
+      unsavedCount > 0 && model.deck._tag === 'Ready'
+        ? h.p(
+            [h.Class('text-[11px] uppercase tracking-[0.2em] text-signal')],
+            [`${unsavedCount} unsaved on this device ↓`],
+          )
+        : h.empty,
     ],
   )
 }
 
+const sideKey = (
+  isShown: boolean,
+  message: Message,
+  label: string,
+  glyph: Html,
+  h: HtmlBuilder<Message>,
+): Html =>
+  isShown
+    ? h.button(
+        [
+          h.Type('button'),
+          h.Class('key size-16 px-0 text-lg'),
+          h.AriaLabel(label),
+          h.OnClick(message),
+        ],
+        [glyph],
+      )
+    : h.span([h.Class('size-16'), h.AriaHidden(true)])
+
 const controlsView = (model: Model, h: HtmlBuilder<Message>): Html => {
   const isRolling =
     model.deck._tag === 'Recording' || model.deck._tag === 'Paused'
-  const recordLabel = Deck.match(model.deck, {
+  const centerLabel = Deck.match(model.deck, {
     Ready: () => 'Record',
     Arming: () => 'Arming microphone',
-    Recording: () => 'Pause recording',
-    Paused: () => 'Resume recording',
+    Recording: () => 'Stop and keep this take',
+    Paused: () => 'Stop and keep this take',
     Stopping: () => 'Saving',
     Captured: () => 'Record',
     MicBlocked: () => 'Try microphone again',
   })
   return h.div(
-    [h.Class('grid grid-cols-[1fr_auto_1fr] items-center gap-6 px-2 py-8')],
     [
-      h.button(
+      h.Class(
+        'grid grid-cols-[1fr_auto_1fr] items-center gap-6 px-4 pt-6 pb-[max(1rem,env(safe-area-inset-bottom))]',
+      ),
+    ],
+    [
+      h.div(
+        [h.Class('justify-self-start')],
         [
-          h.Type('button'),
-          h.Class('key size-14 justify-self-start px-0 sm:size-auto sm:px-4'),
-          h.AriaLabel(model.deck._tag === 'Paused' ? 'Resume' : 'Pause'),
-          h.Disabled(!isRolling),
-          h.OnClick(Message.ClickedPause()),
-        ],
-        [
-          h.span(
-            [h.AriaHidden(true)],
-            [model.deck._tag === 'Paused' ? '▶' : '❚❚'],
-          ),
-          h.span(
-            [h.Class('hidden sm:inline'), h.AriaHidden(true)],
-            [model.deck._tag === 'Paused' ? '\u00a0Resume' : '\u00a0Pause'],
+          sideKey(
+            isRolling,
+            Message.ClickedPause(),
+            model.deck._tag === 'Paused' ? 'Resume' : 'Pause',
+            model.deck._tag === 'Paused'
+              ? h.span([
+                  h.Class('size-4 rounded-full bg-signal'),
+                  h.AriaHidden(true),
+                ])
+              : h.span(
+                  [h.Class('flex gap-1.5'), h.AriaHidden(true)],
+                  [
+                    h.span([h.Class('h-5 w-1.5 rounded-sm bg-ink')]),
+                    h.span([h.Class('h-5 w-1.5 rounded-sm bg-ink')]),
+                  ],
+                ),
+            h,
           ),
         ],
       ),
-      h.button([
-        h.Type('button'),
-        h.Class('rec-button justify-self-center'),
-        h.AriaLabel(recordLabel),
-        h.DataAttribute(
-          'live',
-          model.deck._tag === 'Recording' ? 'true' : 'false',
-        ),
-        h.Disabled(
-          model.deck._tag === 'Arming' || model.deck._tag === 'Stopping',
-        ),
-        h.OnClick(Message.ClickedRecord()),
-      ]),
+      // One big button: record when idle, stop while rolling. Pause is the
+      // smaller key beside it, so the common path is tap, sing, tap.
       h.button(
         [
           h.Type('button'),
           h.Class(
-            'key key-ink size-14 justify-self-end px-0 sm:size-auto sm:px-4',
+            'rec-button flex items-center justify-center justify-self-center',
           ),
-          h.AriaLabel('Stop'),
-          h.Disabled(!isRolling),
-          h.OnClick(Message.ClickedStop()),
+          h.AriaLabel(centerLabel),
+          h.DataAttribute(
+            'live',
+            model.deck._tag === 'Recording' ? 'true' : 'false',
+          ),
+          h.Disabled(
+            model.deck._tag === 'Arming' || model.deck._tag === 'Stopping',
+          ),
+          h.OnClick(
+            isRolling ? Message.ClickedStop() : Message.ClickedRecord(),
+          ),
         ],
         [
-          h.span([h.AriaHidden(true)], ['■']),
-          h.span(
-            [h.Class('hidden sm:inline'), h.AriaHidden(true)],
-            ['\u00a0Stop'],
-          ),
+          isRolling
+            ? h.span([
+                h.Class('size-9 rounded-md bg-white/95'),
+                h.AriaHidden(true),
+              ])
+            : h.empty,
         ],
       ),
+      h.div([h.Class('justify-self-end')], [h.span([h.Class('size-16')])]),
     ],
   )
 }
@@ -1032,7 +1121,7 @@ const songPickerView = (
         h.p([h.Class('label py-6 text-center')], ['No songs match']),
       onNonEmpty: songsFound =>
         h.ul(
-          [h.Class('max-h-72 divide-y divide-alu-dark overflow-y-auto')],
+          [h.Class('divide-y divide-alu-dark')],
           Array.map(songsFound, song =>
             h.keyed('li')(
               song.songId,
@@ -1042,7 +1131,7 @@ const songPickerView = (
                   [
                     h.Type('button'),
                     h.Class(
-                      'flex w-full items-center justify-between gap-3 px-1 py-3 text-left hover:text-signal',
+                      'flex w-full items-center justify-between gap-3 px-1 py-3.5 text-left hover:text-signal',
                     ),
                     h.OnClick(
                       Message.SelectedSong({
@@ -1055,7 +1144,9 @@ const songPickerView = (
                     h.span([h.Class('truncate font-medium')], [song.title]),
                     h.span(
                       [h.Class('label shrink-0')],
-                      [`${song.takeCount} takes`],
+                      [
+                        `${song.takeCount} ${song.takeCount === 1 ? 'take' : 'takes'}`,
+                      ],
                     ),
                   ],
                 ),
@@ -1065,25 +1156,45 @@ const songPickerView = (
         ),
     })
   }
+  // Full screen, like the lyrics editor: the search box stays at the top,
+  // above the keyboard, and the list gets the rest.
   return h.div(
-    [h.Class('flex flex-col gap-3')],
     [
-      h.input([
-        h.Type('search'),
-        h.Class('field'),
-        h.Placeholder('Find a song'),
-        h.AriaLabel('Find a song'),
-        h.Value(query),
-        h.OnInput(value => Message.ChangedSongQuery({ value })),
-      ]),
-      asyncView(model.songs, listView, h),
-      h.button(
+      h.Class('fixed inset-0 z-50 flex flex-col bg-alu'),
+      h.Role('dialog'),
+      h.AriaLabel('Add this take to a song'),
+    ],
+    [
+      h.div(
         [
-          h.Type('button'),
-          h.Class('key self-start'),
-          h.OnClick(Message.ClickedBack()),
+          h.Class(
+            'flex items-center gap-2 border-b border-alu-dark px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2',
+          ),
         ],
-        ['← Back'],
+        [
+          h.button(
+            [
+              h.Type('button'),
+              h.Class('key h-10 min-h-0 px-3 text-xs'),
+              h.AriaLabel('Back'),
+              h.OnClick(Message.ClickedBack()),
+            ],
+            ['←'],
+          ),
+          h.input([
+            h.Type('search'),
+            h.Class('field min-w-0 flex-1 py-2'),
+            h.Placeholder('Find a song'),
+            h.AriaLabel('Find a song'),
+            h.Autofocus(true),
+            h.Value(query),
+            h.OnInput(value => Message.ChangedSongQuery({ value })),
+          ]),
+        ],
+      ),
+      h.div(
+        [h.Class('min-h-0 flex-1 overflow-y-auto px-4')],
+        [asyncView(model.songs, listView, h)],
       ),
     ],
   )
@@ -1091,32 +1202,18 @@ const songPickerView = (
 
 const capturedView = (
   model: Model,
-  take: StashedTake,
   step: SaveStep,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-4 border-t border-alu-dark px-1 pt-5')],
-    [
+  step._tag === 'Choosing'
+    ? // No typing here, so the choice sits at the bottom in thumb reach.
       h.div(
-        [h.Class('flex items-baseline justify-between')],
         [
-          h.p(
-            [h.Class('label')],
-            [`Take captured · ${formatDuration(take.durationMs)}`],
-          ),
-          h.button(
-            [
-              h.Type('button'),
-              h.Class('label hover:text-signal'),
-              h.OnClick(Message.ClickedDiscard()),
-            ],
-            ['Discard'],
+          h.Class(
+            'mt-auto flex flex-col gap-3 pt-6 pb-[max(1rem,env(safe-area-inset-bottom))]',
           ),
         ],
-      ),
-      SaveStep.match(step, {
-        Choosing: () =>
+        [
           h.div(
             [h.Class('grid grid-cols-2 gap-3')],
             [
@@ -1138,120 +1235,142 @@ const capturedView = (
               ),
             ],
           ),
-        NamingSong: ({ title }) =>
-          h.form(
+          h.button(
             [
-              h.Class('flex flex-col gap-3'),
-              h.OnSubmit(Message.SubmittedNewSong()),
+              h.Type('button'),
+              h.Class('label self-center py-2 hover:text-signal'),
+              h.OnClick(Message.ClickedDiscard()),
             ],
-            [
-              h.label(
-                [h.Class('label'), h.For('new-song-title')],
-                ['Song title'],
-              ),
-              h.input([
-                h.Id('new-song-title'),
-                h.Class('field'),
-                h.Value(title),
-                h.Autocomplete('off'),
-                h.OnInput(value => Message.ChangedNewSongTitle({ value })),
-              ]),
-              h.div(
-                [h.Class('flex gap-3')],
+            ['Discard take'],
+          ),
+        ],
+      )
+    : // Naming sits right under the display, above the keyboard; the other
+      // steps have no typing, so they stay at the bottom in thumb reach.
+      h.div(
+        [
+          h.Class(
+            `panel flex flex-col gap-4 p-4 ${step._tag === 'NamingSong' ? '' : 'mt-auto mb-[max(1rem,env(safe-area-inset-bottom))]'}`,
+          ),
+        ],
+        [
+          SaveStep.match(step, {
+            Choosing: () => h.empty,
+            NamingSong: ({ title }) =>
+              h.form(
                 [
-                  h.button(
-                    [
-                      h.Type('button'),
-                      h.Class('key'),
-                      h.OnClick(Message.ClickedBack()),
-                    ],
-                    ['← Back'],
+                  h.Class('flex flex-col gap-3'),
+                  h.OnSubmit(Message.SubmittedNewSong()),
+                ],
+                [
+                  h.label(
+                    [h.Class('label'), h.For('new-song-title')],
+                    ['Song title'],
                   ),
-                  h.button(
-                    [h.Type('submit'), h.Class('key key-signal flex-1')],
-                    ['Save song'],
+                  h.input([
+                    h.Id('new-song-title'),
+                    h.Class('field'),
+                    h.Value(title),
+                    h.Autofocus(true),
+                    h.Autocomplete('off'),
+                    h.OnInput(value => Message.ChangedNewSongTitle({ value })),
+                  ]),
+                  h.div(
+                    [h.Class('flex gap-3')],
+                    [
+                      h.button(
+                        [
+                          h.Type('button'),
+                          h.Class('key'),
+                          h.OnClick(Message.ClickedBack()),
+                        ],
+                        ['← Back'],
+                      ),
+                      h.button(
+                        [h.Type('submit'), h.Class('key key-signal flex-1')],
+                        ['Save song'],
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
-        PickingSong: ({ query }) => songPickerView(model, query, h),
-        Confirming: ({ title }) =>
-          h.div(
-            [h.Class('flex flex-col gap-3')],
-            [
+            PickingSong: ({ query }) => songPickerView(model, query, h),
+            Confirming: ({ title }) =>
+              h.div(
+                [h.Class('flex flex-col gap-3')],
+                [
+                  h.p(
+                    [h.Class('text-lg')],
+                    ['Add this take to ', h.strong([], [title]), '?'],
+                  ),
+                  h.div(
+                    [h.Class('flex gap-3')],
+                    [
+                      h.button(
+                        [
+                          h.Type('button'),
+                          h.Class('key'),
+                          h.OnClick(Message.ClickedAddToSong()),
+                        ],
+                        ['Change'],
+                      ),
+                      h.button(
+                        [
+                          h.Type('button'),
+                          h.Class('key key-signal flex-1'),
+                          h.OnClick(Message.ClickedConfirmAttach()),
+                        ],
+                        ['Confirm'],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            Saving: ({ target }) =>
               h.p(
-                [h.Class('text-lg')],
-                ['Add this take to ', h.strong([], [title]), '?'],
-              ),
-              h.div(
-                [h.Class('flex gap-3')],
+                [h.Class('label py-3'), h.AriaLive('polite')],
                 [
-                  h.button(
-                    [
-                      h.Type('button'),
-                      h.Class('key'),
-                      h.OnClick(Message.ClickedAddToSong()),
-                    ],
-                    ['Change'],
+                  `Uploading to ${SaveTarget.match(target, {
+                    NewSong: ({ title }) => title,
+                    ExistingSong: ({ title }) => title,
+                  })}…`,
+                ],
+              ),
+            Failed: ({ reason }) =>
+              h.div(
+                [h.Class('flex flex-col gap-3')],
+                [
+                  h.p([h.Class('text-sm text-signal')], [reason]),
+                  h.p(
+                    [h.Class('text-sm text-ink-soft')],
+                    ['The take is kept on this device until it uploads.'],
                   ),
-                  h.button(
+                  h.div(
+                    [h.Class('flex gap-3')],
                     [
-                      h.Type('button'),
-                      h.Class('key key-signal flex-1'),
-                      h.OnClick(Message.ClickedConfirmAttach()),
+                      h.button(
+                        [
+                          h.Type('button'),
+                          h.Class('key'),
+                          h.OnClick(Message.ClickedBack()),
+                        ],
+                        ['← Back'],
+                      ),
+                      h.button(
+                        [
+                          h.Type('button'),
+                          h.Class('key key-signal flex-1'),
+                          h.OnClick(Message.ClickedRetrySave()),
+                        ],
+                        ['Retry upload'],
+                      ),
                     ],
-                    ['Confirm'],
                   ),
                 ],
               ),
-            ],
-          ),
-        Saving: ({ target }) =>
-          h.p(
-            [h.Class('label py-3'), h.AriaLive('polite')],
-            [
-              `Uploading to ${SaveTarget.match(target, {
-                NewSong: ({ title }) => title,
-                ExistingSong: ({ title }) => title,
-              })}…`,
-            ],
-          ),
-        Failed: ({ reason }) =>
-          h.div(
-            [h.Class('flex flex-col gap-3')],
-            [
-              h.p([h.Class('text-sm text-signal')], [reason]),
-              h.p(
-                [h.Class('text-sm text-ink-soft')],
-                ['The take is kept on this device until it uploads.'],
-              ),
-              h.div(
-                [h.Class('flex gap-3')],
-                [
-                  h.button(
-                    [
-                      h.Type('button'),
-                      h.Class('key'),
-                      h.OnClick(Message.ClickedBack()),
-                    ],
-                    ['← Back'],
-                  ),
-                  h.button(
-                    [
-                      h.Type('button'),
-                      h.Class('key key-signal flex-1'),
-                      h.OnClick(Message.ClickedRetrySave()),
-                    ],
-                    ['Retry upload'],
-                  ),
-                ],
-              ),
-            ],
-          ),
-      }),
-    ],
-  )
+          }),
+        ],
+      )
 
 const byCapturedAtDescending = Order.flip(
   Order.mapInput(Order.Number, (take: StashedTake) => take.capturedAt),
@@ -1336,40 +1455,27 @@ const noticeView = (model: Model, h: HtmlBuilder<Message>): Html => {
   )
 }
 
-export const view = Submodel.defineView<Model, Message>((model, h): Html =>
-  h.div(
-    [h.Class('mx-auto flex w-full max-w-xl flex-col gap-4')],
+export const view = Submodel.defineView<Model, Message>((model, h): Html => {
+  const isCaptured = model.deck._tag === 'Captured'
+  // Shrink the display only while typing, so the field stays above the
+  // keyboard; otherwise it keeps filling the space.
+  const isTyping =
+    model.deck._tag === 'Captured' && model.deck.step._tag === 'NamingSong'
+  return h.div(
+    [h.Class('mx-auto flex w-full max-w-xl flex-1 flex-col gap-3')],
     [
       noticeView(model, h),
-      h.section(
-        [
-          h.Class('panel flex flex-col gap-2 p-4 sm:p-5'),
-          h.AriaLabel('Recorder'),
-        ],
-        [
-          h.div(
-            [h.Class('flex items-center justify-between pb-2')],
-            [
-              h.p([h.Class('label')], ['Capture']),
-              h.a(
-                [h.Href(libraryRouter()), h.Class('label hover:text-signal')],
-                ['Songs →'],
-              ),
-            ],
-          ),
-          screenView(model, h),
-          Deck.match(model.deck, {
-            Captured: ({ take, step }) => capturedView(model, take, step, h),
-            Ready: () => controlsView(model, h),
-            Arming: () => controlsView(model, h),
-            Recording: () => controlsView(model, h),
-            Paused: () => controlsView(model, h),
-            Stopping: () => controlsView(model, h),
-            MicBlocked: () => controlsView(model, h),
-          }),
-        ],
-      ),
-      stashedView(model, h),
+      screenView(model, isTyping, h),
+      Deck.match(model.deck, {
+        Captured: ({ step }) => capturedView(model, step, h),
+        Ready: () => stashedView(model, h),
+        Arming: () => h.empty,
+        Recording: () => h.empty,
+        Paused: () => h.empty,
+        Stopping: () => h.empty,
+        MicBlocked: () => stashedView(model, h),
+      }),
+      isCaptured ? h.empty : controlsView(model, h),
     ],
-  ),
-)
+  )
+})
