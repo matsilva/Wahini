@@ -782,13 +782,16 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
   return {
     title: `${routeTitle(model)} · Audetic Takes`,
     body: h.div(
-      [h.Class('min-h-dvh')],
+      [h.Class('flex min-h-dvh flex-col')],
       [
         navView(model, h),
+        // NOTE: main fills the screen below the nav, so a page can dock its
+        // controls at the bottom (thumb reach) and let a display take the
+        // spare height instead of leaving it empty.
         h.main(
           [
             h.Class(
-              `mx-auto w-full max-w-5xl px-4 pt-6 ${hasPlayer ? 'pb-44' : 'pb-16'}`,
+              `mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 pt-4 ${hasPlayer ? 'pb-44' : 'pb-6'}`,
             ),
           ],
           [pageView(model, h)],

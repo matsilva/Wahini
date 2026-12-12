@@ -1,4 +1,4 @@
-import { Array, Effect, Option, Schema } from 'effect'
+import { Array, Effect, Option, Schema, String } from 'effect'
 import { AsyncData, Command, Submodel, type Update } from 'foldkit'
 import { Html, HtmlBuilder } from 'foldkit/html'
 import { defineMessageUnion } from 'foldkit/message'
@@ -219,9 +219,7 @@ const fanCallView = (viewer: Viewer, h: HtmlBuilder<Message>): Html =>
     ? h.a(
         [
           h.Href(joinRouter()),
-          h.Class(
-            'group flex items-center justify-between gap-3 border-t border-alu-dark pt-3',
-          ),
+          h.Class('group flex items-center justify-between gap-3 px-1'),
         ],
         [
           h.span([h.Class('text-sm text-ink-soft')], ['Hear new songs first']),
@@ -233,6 +231,40 @@ const fanCallView = (viewer: Viewer, h: HtmlBuilder<Message>): Html =>
       )
     : h.empty
 
+// A decorative level meter, like a recorder's display at rest. Bar heights
+// come from the artist's name, so each artist's page has its own shape and it
+// never changes between visits.
+const METER_BARS = 56
+
+const meterView = (seed: string, h: HtmlBuilder<Message>): Html => {
+  const codes = Array.map(globalThis.Array.from(seed || '·'), character =>
+    character.charCodeAt(0),
+  )
+  const heights = Array.makeBy(METER_BARS, index => {
+    const code = codes[index % codes.length] ?? 0
+    const wave = Math.sin((index + code) * 0.55) * 0.5 + 0.5
+    return 12 + Math.round(wave * 60 + ((code * (index + 3)) % 28))
+  })
+  // NOTE: The bars sit in an absolutely positioned layer, so their percentage
+  // heights resolve against the meter's flexed height.
+  return h.div(
+    [h.Class('relative min-h-12 flex-1'), h.AriaHidden(true)],
+    [
+      h.div(
+        [h.Class('absolute inset-0 flex items-end gap-[2px] opacity-70')],
+        Array.map(heights, (height, index) =>
+          h.span([
+            h.Class(
+              `flex-1 rounded-[1px] ${index % 7 === 0 ? 'bg-signal' : 'bg-lcd-ink/25'}`,
+            ),
+            h.Style({ height: `${Math.min(height, 100) * 0.8}%` }),
+          ]),
+        ),
+      ),
+    ],
+  )
+}
+
 const catalogView = (
   catalog: Catalog,
   viewer: Viewer,
@@ -241,20 +273,65 @@ const catalogView = (
   const isEmpty =
     Array.isReadonlyArrayEmpty(catalog.albums) &&
     Array.isReadonlyArrayEmpty(catalog.singles)
+  const albumCount = catalog.albums.length
+  const allTracks = [
+    ...Array.flatMap(catalog.albums, ({ tracks }) => tracks),
+    ...catalog.singles,
+  ]
+  const playableCount = Array.filter(
+    allTracks,
+    track => track._tag === 'Playable',
+  ).length
+  const stats = Array.join(
+    Array.filter(
+      [
+        albumCount > 0
+          ? `${albumCount} ${albumCount === 1 ? 'album' : 'albums'}`
+          : '',
+        `${playableCount} ${playableCount === 1 ? 'track' : 'tracks'}`,
+      ],
+      String.isNonEmpty,
+    ),
+    ' · ',
+  )
+
   return h.div(
-    [h.Class('flex flex-col gap-4')],
+    [h.Class('flex flex-1 flex-col gap-4')],
     [
+      // DISPLAY: the device's screen. It takes the spare height (up to about
+      // a third of the screen), so a short catalog fills the page with
+      // something worth looking at instead of empty space.
       h.header(
-        [h.Class('flex items-end justify-between gap-3 pt-2')],
+        [h.Class('lcd flex min-h-44 flex-1 flex-col gap-4 p-4 sm:max-h-96')],
         [
+          h.div(
+            [
+              h.Class(
+                'flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.2em]',
+              ),
+            ],
+            [
+              h.span(
+                [h.Class('flex items-center gap-2 text-signal')],
+                [
+                  h.span([
+                    h.Class('size-1.5 rounded-full bg-signal'),
+                    h.AriaHidden(true),
+                  ]),
+                  'Now streaming',
+                ],
+              ),
+              isEmpty ? h.empty : h.span([h.Class('opacity-60')], [stats]),
+            ],
+          ),
+          meterView(catalog.profile.name, h),
           h.div(
             [h.Class('min-w-0')],
             [
-              h.p([h.Class('label')], ['Now streaming']),
               h.h1(
                 [
                   h.Class(
-                    'truncate text-2xl font-medium leading-tight tracking-tight sm:text-3xl',
+                    'font-sans text-3xl font-medium leading-tight tracking-tight sm:text-4xl',
                   ),
                 ],
                 [catalog.profile.name],
@@ -262,22 +339,11 @@ const catalogView = (
               catalog.profile.tagline === ''
                 ? h.empty
                 : h.p(
-                    [h.Class('truncate text-sm text-ink-soft')],
+                    [h.Class('mt-1 text-sm opacity-70')],
                     [catalog.profile.tagline],
                   ),
             ],
           ),
-          isEmpty
-            ? h.empty
-            : h.button(
-                [
-                  h.Type('button'),
-                  h.Class('key key-signal size-12 shrink-0 px-0'),
-                  h.AriaLabel('Play all'),
-                  h.OnClick(Message.ClickedPlayEverything()),
-                ],
-                ['▶'],
-              ),
         ],
       ),
       isEmpty
@@ -307,7 +373,23 @@ const catalogView = (
               trackListView(catalog.singles, h),
             ],
           ),
-      fanCallView(viewer, h),
+      // DOCK: the main control sits at the bottom, in thumb reach.
+      h.div(
+        [h.Class('mt-auto flex flex-col gap-3 pt-2')],
+        [
+          isEmpty || playableCount === 0
+            ? h.empty
+            : h.button(
+                [
+                  h.Type('button'),
+                  h.Class('key key-signal h-14 w-full text-sm'),
+                  h.OnClick(Message.ClickedPlayEverything()),
+                ],
+                ['▶ Play all'],
+              ),
+          fanCallView(viewer, h),
+        ],
+      ),
     ],
   )
 }
