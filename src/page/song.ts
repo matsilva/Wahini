@@ -27,13 +27,7 @@ import {
   formatTakeNumber,
   releaseStatuses,
 } from '../shared/domain'
-import {
-  asyncView,
-  dockView,
-  formatDate,
-  formatDateTime,
-  releaseStatusLabel,
-} from '../ui'
+import { asyncView, dockView, formatDateTime, releaseStatusLabel } from '../ui'
 import { takeTrack } from './library'
 
 // MODEL
@@ -84,6 +78,7 @@ export const Model = Schema.Struct({
   pendingDelete: PendingDelete,
   maybeError: Schema.Option(Schema.String),
   albumMenu: Listbox.Model,
+  releaseMenu: Listbox.Model,
   versionMenu: Listbox.Model,
 })
 export type Model = typeof Model.Type
@@ -130,6 +125,7 @@ export const Message = defineMessageUnion({
   FailedAction: { reason: Schema.String },
   CompletedNavigateToLibrary: {},
   GotAlbumMenuMessage: { message: Listbox.Message },
+  GotReleaseMenuMessage: { message: Listbox.Message },
   GotVersionMenuMessage: { message: Listbox.Message },
 })
 export type Message = typeof Message.Type
@@ -284,6 +280,7 @@ export const init = (songId: SongId): Update.Return<Model, Message> => ({
     pendingDelete: PendingDelete.None(),
     maybeError: Option.none(),
     albumMenu: Listbox.init({ id: 'song-album' }),
+    releaseMenu: Listbox.init({ id: 'song-release' }),
     versionMenu: Listbox.init({ id: 'song-lyric-version' }),
   },
   commands: [LoadSong({ songId })],
@@ -381,6 +378,19 @@ const foldAlbumMenu = Update.foldChild({
       update(model, Message.SelectedAlbum({ value })),
 })
 
+const ReleaseMenu = Listbox.create<ReleaseStatus>()
+
+const foldReleaseMenu = Update.foldChild({
+  update: ReleaseMenu.update,
+  read: (model: Model) => Option.some(model.releaseMenu),
+  write: (model, next) => modifyFields(model, { releaseMenu: () => next }),
+  toParentMessage: message => Message.GotReleaseMenuMessage({ message }),
+  foldOutMessage:
+    ({ value }: Listbox.Selected<ReleaseStatus>) =>
+    (model: Model): UpdateReturn =>
+      update(model, Message.SelectedStatus({ status: value })),
+})
+
 const foldVersionMenu = Update.foldChild({
   update: VersionMenu.update,
   read: (model: Model) => Option.some(model.versionMenu),
@@ -403,6 +413,8 @@ export const update = (model: Model, message: Message): UpdateReturn =>
   Message.match<UpdateReturn>(message, {
     GotAlbumMenuMessage: ({ message: menuMessage }) =>
       foldAlbumMenu(model, menuMessage),
+    GotReleaseMenuMessage: ({ message: menuMessage }) =>
+      foldReleaseMenu(model, menuMessage),
     GotVersionMenuMessage: ({ message: menuMessage }) =>
       foldVersionMenu(model, menuMessage),
     SucceededLoadSong: ({ detail }) => ({
@@ -665,12 +677,40 @@ export const update = (model: Model, message: Message): UpdateReturn =>
 
 const statusHelp: Record<ReleaseStatus, string> = {
   Private: 'Only you can hear it',
-  Shadow: 'Listed publicly as coming soon',
-  Released: 'Fans can play the primary take',
+  Shadow: 'Listed publicly, greyed out',
+  Released: 'Fans can play it',
 }
 
 const lcdButton =
   'rounded-md px-2 py-1 text-[11px] uppercase tracking-[0.2em] hover:text-signal'
+
+// A compact LCD chip that opens a picker.
+const chipButtonClass =
+  'flex h-8 max-w-full items-center gap-2 rounded-md bg-lcd-ink/10 px-2.5 text-left text-[11px] uppercase tracking-[0.2em] hover:text-signal'
+
+const menuItemsClass =
+  'lcd z-30 w-72 p-1.5 text-[11px] uppercase tracking-[0.2em] outline-none'
+
+const menuAnchor = { placement: 'bottom-start', gap: 6, padding: 16 } as const
+
+const menuItemClass = (isActive: boolean, isSelected: boolean): string =>
+  `flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${
+    isActive ? 'bg-lcd-ink/10' : ''
+  } ${isSelected ? 'text-signal' : 'text-lcd-ink'}`
+
+const statusDot = (status: ReleaseStatus, h: HtmlBuilder<Message>): Html =>
+  h.span([
+    h.Class(
+      `size-2 shrink-0 rounded-full ${
+        status === 'Released'
+          ? 'bg-signal'
+          : status === 'Shadow'
+            ? 'border border-signal'
+            : 'border border-lcd-ink/60'
+      }`,
+    ),
+    h.AriaHidden(true),
+  ])
 
 const titleView = (model: Model, song: Song, h: HtmlBuilder<Message>): Html =>
   TitleEditor.match(model.titleEditor, {
@@ -724,43 +764,49 @@ const titleView = (model: Model, song: Song, h: HtmlBuilder<Message>): Html =>
       ),
   })
 
-const releaseView = (song: Song, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-1.5')],
-    [
-      h.div(
+const releaseView = (model: Model, song: Song, h: HtmlBuilder<Message>): Html =>
+  h.submodel({
+    slotId: model.releaseMenu.id,
+    model: model.releaseMenu,
+    view: ReleaseMenu.view,
+    viewInputs: {
+      items: releaseStatuses,
+      maybeSelectedValue: Option.some(song.status),
+      ariaLabel: `Release: ${releaseStatusLabel(song.status)}`,
+      className: 'shrink-0',
+      buttonClassName: `${chipButtonClass} shrink-0 ${song.status === 'Released' ? 'text-signal' : ''}`,
+      buttonContent: h.span(
+        [h.Class('flex items-center gap-2')],
         [
-          h.Class('grid grid-cols-3 gap-1 rounded-lg bg-lcd-ink/5 p-1'),
-          h.Role('radiogroup'),
-          h.AriaLabel('Release status'),
+          statusDot(song.status, h),
+          releaseStatusLabel(song.status),
+          h.span([h.Class('opacity-50')], ['▾']),
         ],
-        Array.map(releaseStatuses, status =>
-          h.button(
-            [
-              h.Type('button'),
-              h.Role('radio'),
-              h.AriaChecked(song.status === status),
-              h.Class(
-                `rounded-md py-1.5 text-[11px] uppercase tracking-[0.2em] ${
-                  song.status === status
-                    ? status === 'Released'
-                      ? 'bg-signal text-white'
-                      : 'bg-lcd-ink text-lcd'
-                    : 'text-lcd-ink/60 hover:text-lcd-ink'
-                }`,
-              ),
-              h.OnClick(Message.SelectedStatus({ status })),
-            ],
-            [releaseStatusLabel(status)],
-          ),
+      ),
+      anchor: menuAnchor,
+      itemsClassName: menuItemsClass,
+      itemToConfig: (status, { isActive, isSelected }) => ({
+        className: menuItemClass(isActive, isSelected),
+        content: h.span(
+          [h.Class('flex items-center gap-3')],
+          [
+            statusDot(status, h),
+            h.span(
+              [h.Class('flex flex-col gap-0.5')],
+              [
+                releaseStatusLabel(status),
+                h.span(
+                  [h.Class('normal-case tracking-normal opacity-60')],
+                  [statusHelp[status]],
+                ),
+              ],
+            ),
+          ],
         ),
-      ),
-      h.p(
-        [h.Class('text-[10px] uppercase tracking-[0.2em] opacity-50')],
-        [statusHelp[song.status]],
-      ),
-    ],
-  )
+      }),
+    },
+    toParentMessage: message => Message.GotReleaseMenuMessage({ message }),
+  })
 
 const albumView = (
   model: Model,
@@ -782,7 +828,7 @@ const albumView = (
           )
   const trackLabel = Option.match(detail.song.maybeTrackNumber, {
     onNone: () => '',
-    onSome: trackNumber => ` · TR ${String.padStart(2, '0')(`${trackNumber}`)}`,
+    onSome: trackNumber => ` · ${String.padStart(2, '0')(`${trackNumber}`)}`,
   })
   return AlbumCreator.match(model.albumCreator, {
     Closed: () =>
@@ -794,27 +840,27 @@ const albumView = (
           items: ['', ...Array.map(detail.albums, album => album.id), 'new'],
           maybeSelectedValue: Option.some(current),
           ariaLabel: `Album: ${titleOf(current)}`,
-          buttonClassName:
-            'flex w-full items-center gap-2 rounded-lg bg-lcd-ink/5 px-3 py-2 text-left text-[11px] uppercase tracking-[0.2em] hover:text-signal',
+          className: 'min-w-0 flex-1',
+          buttonClassName: `${chipButtonClass} min-w-0`,
           buttonContent: h.span(
-            [h.Class('flex w-full min-w-0 items-center gap-2')],
+            [h.Class('flex min-w-0 items-center gap-2')],
             [
-              h.span([h.Class('shrink-0 opacity-50')], ['Album']),
               h.span(
                 [h.Class('min-w-0 truncate')],
-                [`${titleOf(current)}${trackLabel}`],
+                [
+                  current === ''
+                    ? 'No album'
+                    : `${titleOf(current)}${trackLabel}`,
+                ],
               ),
-              h.span([h.Class('ml-auto shrink-0 opacity-60')], ['▾']),
+              h.span([h.Class('shrink-0 opacity-50')], ['▾']),
             ],
           ),
-          anchor: { placement: 'bottom-start', gap: 6 },
-          itemsClassName:
-            'lcd z-30 w-[calc(100vw-4rem)] p-1.5 text-[11px] uppercase tracking-[0.2em] outline-none sm:w-80',
+          anchor: menuAnchor,
+          itemsClassName: menuItemsClass,
           itemsScrollClassName: 'max-h-[50dvh] overflow-y-auto',
           itemToConfig: (item, { isActive, isSelected }) => ({
-            className: `flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${
-              isActive ? 'bg-lcd-ink/10' : ''
-            } ${isSelected || item === 'new' ? 'text-signal' : 'text-lcd-ink'}`,
+            className: menuItemClass(isActive, isSelected || item === 'new'),
             content: h.span([h.Class('min-w-0 truncate')], [titleOf(item)]),
           }),
         },
@@ -823,7 +869,7 @@ const albumView = (
     Open: ({ title }) =>
       h.form(
         [
-          h.Class('flex items-center gap-2'),
+          h.Class('flex w-full items-center gap-2'),
           h.OnSubmit(Message.SubmittedNewAlbum()),
         ],
         [
@@ -890,44 +936,11 @@ const displayView = (
   h.header(
     [h.Class('lcd flex flex-col gap-3 p-4')],
     [
+      titleView(model, detail.song, h),
       h.div(
-        [
-          h.Class(
-            'flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.2em]',
-          ),
-        ],
-        [
-          h.a(
-            [
-              h.Href(libraryRouter()),
-              h.Class('uppercase opacity-60 hover:text-signal'),
-            ],
-            ['← Songs'],
-          ),
-          h.button(
-            [
-              h.Type('button'),
-              h.Class(
-                'uppercase opacity-50 hover:text-signal hover:opacity-100',
-              ),
-              h.OnClick(Message.ClickedDeleteSong()),
-            ],
-            ['Delete'],
-          ),
-        ],
+        [h.Class('flex min-w-0 items-center gap-2')],
+        [releaseView(model, detail.song, h), albumView(model, detail, h)],
       ),
-      h.div(
-        [h.Class('flex flex-col gap-1')],
-        [
-          titleView(model, detail.song, h),
-          h.p(
-            [h.Class('text-[10px] uppercase tracking-[0.2em] opacity-50')],
-            [`Started ${formatDate(detail.song.createdAt)}`],
-          ),
-        ],
-      ),
-      releaseView(detail.song, h),
-      albumView(model, detail, h),
     ],
   )
 
@@ -1376,14 +1389,29 @@ const detailView = (
     [h.Class('flex flex-1 flex-col gap-3')],
     [
       displayView(model, detail, h),
-      model.pendingDelete._tag === 'Song'
-        ? confirmView('Delete this song, every take and all lyric versions?', h)
-        : h.empty,
       errorView(model, h),
       tabsView(model, detail, h),
       model.tab === 'Takes'
         ? takesView(model, detail, h)
         : lyricsView(model, detail, h),
+      h.div(
+        [h.Class('flex flex-col pt-2')],
+        [
+          model.pendingDelete._tag === 'Song'
+            ? confirmView(
+                'Delete this song, every take and all lyric versions?',
+                h,
+              )
+            : h.button(
+                [
+                  h.Type('button'),
+                  h.Class('label self-center py-2 hover:text-signal'),
+                  h.OnClick(Message.ClickedDeleteSong()),
+                ],
+                ['Delete song'],
+              ),
+        ],
+      ),
       dockView(
         isPlayerActive,
         dockActionsView(model, detail, isPlayerActive, h),
