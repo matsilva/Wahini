@@ -1,9 +1,11 @@
 import { Array, Effect, Option, Order, Schema } from 'effect'
-import { AsyncData, Command, Submodel, type Update } from 'foldkit'
+import { AsyncData, Command, Submodel, Update } from 'foldkit'
 import { Html, HtmlBuilder } from 'foldkit/html'
 import { defineMessageUnion } from 'foldkit/message'
 import { defineTaggedUnion } from 'foldkit/schema'
 import { modifyFields } from 'foldkit/struct'
+
+import * as Listbox from '@foldkit/ui/listbox'
 
 import { describeFailure, withApi } from '../api'
 import { Track } from '../player'
@@ -91,6 +93,7 @@ const queueFor = (
 export const Model = Schema.Struct({
   library: LibraryData.schema,
   filter: Filter,
+  scopeMenu: Listbox.Model,
 })
 export type Model = typeof Model.Type
 
@@ -102,6 +105,7 @@ export const Message = defineMessageUnion({
   ClickedPlayTake: { takeId: Schema.String },
   SucceededLoadLibrary: { library: Library },
   FailedLoadLibrary: { reason: Schema.String },
+  GotScopeMenuMessage: { message: Listbox.Message },
 })
 export type Message = typeof Message.Type
 
@@ -127,7 +131,11 @@ const LoadLibrary = Command.define('LoadLibrary', {
 // INIT
 
 export const init = (): Update.Return<Model, Message> => ({
-  model: { library: LibraryData.Loading(), filter: Filter.Primary() },
+  model: {
+    library: LibraryData.Loading(),
+    filter: Filter.Primary(),
+    scopeMenu: Listbox.init({ id: 'library-scope' }),
+  },
   commands: [LoadLibrary()],
 })
 
@@ -153,8 +161,27 @@ const filterValue = (filter: Filter): string =>
     Album: ({ albumId }) => `album:${albumId}`,
   })
 
+// The scope menu's items are filter values: 'primary', 'all', 'album:<id>'.
+const ScopeMenu = Listbox.create<string>()
+
+const foldScopeMenu = Update.foldChild({
+  update: ScopeMenu.update,
+  read: (model: Model) => Option.some(model.scopeMenu),
+  write: (model, nextScopeMenu) =>
+    modifyFields(model, { scopeMenu: () => nextScopeMenu }),
+  toParentMessage: message => Message.GotScopeMenuMessage({ message }),
+  foldOutMessage:
+    ({ value }: Listbox.Selected) =>
+    (model: Model): UpdateReturn => ({
+      model: modifyFields(model, { filter: () => parseFilter(value) }),
+    }),
+})
+
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
+    GotScopeMenuMessage: ({ message: menuMessage }) =>
+      foldScopeMenu(model, menuMessage),
+
     SelectedFilter: ({ value }) => ({
       model: modifyFields(model, { filter: () => parseFilter(value) }),
     }),
@@ -347,83 +374,92 @@ const songRowView = (
 }
 
 // DISPLAY: one line that answers "what am I looking at, and how many?" The
-// whole line is the scope picker (all songs, every take, or one album); the
-// count is of what is listed. Release breakdowns live on the Public page.
+// whole display is the scope menu's button (all songs, every take, or one
+// album); the count is of what is listed. Release breakdowns live on the
+// Public page. The menu opens below in the same LCD style.
 const displayView = (
   model: Model,
   library: Library,
   visibleCount: number,
   h: HtmlBuilder<Message>,
 ): Html => {
-  const current = filterValue(model.filter)
-  const scopeLabel =
-    model.filter._tag === 'Primary'
+  const albumTitle = (value: string): string =>
+    Option.getOrElse(
+      Option.map(
+        Array.findFirst(library.albums, album => `album:${album.id}` === value),
+        album => album.title,
+      ),
+      () => 'Album',
+    )
+  const labelOf = (value: string): string =>
+    value === 'primary'
       ? 'All songs'
-      : model.filter._tag === 'AllTakes'
+      : value === 'all'
         ? 'Every take'
-        : Option.getOrElse(
-            Option.map(
-              Array.findFirst(
-                library.albums,
-                album => `album:${album.id}` === current,
-              ),
-              album => album.title,
-            ),
-            () => 'Album',
-          )
-  return h.header(
-    [
-      h.Class(
-        'lcd relative flex items-center gap-3 px-4 py-3 text-[11px] uppercase tracking-[0.2em]',
-      ),
-    ],
-    [
-      h.span([
-        h.Class('size-1.5 shrink-0 rounded-full bg-signal'),
-        h.AriaHidden(true),
-      ]),
-      h.span(
-        [h.Class('min-w-0 truncate text-signal'), h.AriaHidden(true)],
-        [`${scopeLabel} ▾`],
-      ),
-      h.span(
-        [h.Class('ml-auto shrink-0 opacity-60'), h.AriaHidden(true)],
-        [`${visibleCount}`],
-      ),
-      // The native select covers the whole display, so any tap opens it.
-      h.select(
+        : albumTitle(value)
+  const current = filterValue(model.filter)
+  const items = [
+    'primary',
+    'all',
+    ...Array.map(library.albums, album => `album:${album.id}`),
+  ]
+  return h.submodel({
+    slotId: model.scopeMenu.id,
+    model: model.scopeMenu,
+    view: ScopeMenu.view,
+    viewInputs: {
+      items,
+      maybeSelectedValue: Option.some(current),
+      ariaLabel: `Show: ${labelOf(current)}`,
+      className: 'relative',
+      buttonClassName:
+        'lcd flex w-full items-center gap-3 px-4 py-3 text-left text-[11px] uppercase tracking-[0.2em]',
+      buttonContent: h.span(
+        [h.Class('flex w-full min-w-0 items-center gap-3')],
         [
-          h.Class('absolute inset-0 cursor-pointer opacity-0'),
-          h.AriaLabel(`Show: ${scopeLabel}, ${visibleCount} songs`),
-          h.OnChange(value => Message.SelectedFilter({ value })),
-        ],
-        [
-          h.option(
-            [h.Value('primary'), h.Selected(current === 'primary')],
-            ['All songs'],
+          h.span([
+            h.Class('size-1.5 shrink-0 rounded-full bg-signal'),
+            h.AriaHidden(true),
+          ]),
+          h.span(
+            [h.Class('min-w-0 truncate text-signal')],
+            [`${labelOf(current)} ▾`],
           ),
-          h.option(
-            [h.Value('all'), h.Selected(current === 'all')],
-            ['Every take'],
-          ),
-          Array.isReadonlyArrayEmpty(library.albums)
-            ? h.empty
-            : h.optgroup(
-                [h.Attribute('label', 'Albums')],
-                Array.map(library.albums, album =>
-                  h.option(
-                    [
-                      h.Value(`album:${album.id}`),
-                      h.Selected(current === `album:${album.id}`),
-                    ],
-                    [album.title],
-                  ),
-                ),
-              ),
+          h.span([h.Class('ml-auto shrink-0 opacity-60')], [`${visibleCount}`]),
         ],
       ),
-    ],
-  )
+      anchor: { placement: 'bottom-start', gap: 6 },
+      itemsClassName:
+        'lcd z-30 w-[calc(100vw-2rem)] p-1.5 sm:w-80 text-[11px] uppercase tracking-[0.2em] outline-none',
+      itemsScrollClassName: 'max-h-[60dvh] overflow-y-auto',
+      itemGroupKey: item => (item.startsWith('album:') ? 'albums' : 'views'),
+      groupToHeading: group =>
+        group === 'albums'
+          ? {
+              content: h.span([], ['Albums']),
+              className: 'px-3 pt-3 pb-1 text-[10px] opacity-50',
+            }
+          : undefined,
+      itemToConfig: (item, { isActive, isSelected }) => ({
+        className: `flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${
+          isActive ? 'bg-lcd-ink/10' : ''
+        } ${isSelected ? 'text-signal' : 'text-lcd-ink'}`,
+        content: h.span(
+          [h.Class('flex w-full min-w-0 items-center gap-3')],
+          [
+            h.span([
+              h.Class(
+                `size-1.5 shrink-0 rounded-full ${isSelected ? 'bg-signal' : ''}`,
+              ),
+              h.AriaHidden(true),
+            ]),
+            h.span([h.Class('min-w-0 truncate')], [labelOf(item)]),
+          ],
+        ),
+      }),
+    },
+    toParentMessage: message => Message.GotScopeMenuMessage({ message }),
+  })
 }
 
 const libraryView = (
