@@ -267,9 +267,13 @@ const songRowView = (
 ): Html => {
   const { song, takes } = entry
   const maybePrimary = primaryTakeOf(song, takes)
-  const maybeAlbumTitle = Option.flatMap(song.maybeAlbumId, albumId =>
-    Option.fromUndefinedOr(albumTitles.get(albumId)),
-  )
+  // Inside one album's view, repeating its name on every row adds nothing.
+  const isAlbumView = filter._tag !== 'Primary' && filter._tag !== 'AllTakes'
+  const maybeAlbumTitle = isAlbumView
+    ? Option.none<string>()
+    : Option.flatMap(song.maybeAlbumId, albumId =>
+        Option.fromUndefinedOr(albumTitles.get(albumId)),
+      )
   return h.keyed('li')(
     song.id,
     [h.Class('py-2')],
@@ -342,97 +346,80 @@ const songRowView = (
   )
 }
 
-// DISPLAY: counts and the listening filter, like a recorder's screen.
+// DISPLAY: one line that answers "what am I looking at, and how many?" The
+// whole line is the scope picker (all songs, every take, or one album); the
+// count is of what is listed. Release breakdowns live on the Public page.
 const displayView = (
   model: Model,
   library: Library,
+  visibleCount: number,
   h: HtmlBuilder<Message>,
 ): Html => {
-  const count = (status: string) =>
-    Array.filter(library.songs, ({ song }) => song.status === status).length
-  const segment = (value: string, label: string, isActive: boolean) =>
-    h.button(
-      [
-        h.Type('button'),
-        h.Class(
-          `whitespace-nowrap rounded-md px-2.5 py-1.5 ${isActive ? 'bg-lcd-ink text-lcd' : 'text-lcd-ink/70 hover:text-lcd-ink'}`,
-        ),
-        h.AriaPressed(isActive ? 'true' : 'false'),
-        h.OnClick(Message.SelectedFilter({ value })),
-      ],
-      [label],
-    )
-  const isAlbum =
-    model.filter._tag !== 'Primary' && model.filter._tag !== 'AllTakes'
+  const current = filterValue(model.filter)
+  const scopeLabel =
+    model.filter._tag === 'Primary'
+      ? 'All songs'
+      : model.filter._tag === 'AllTakes'
+        ? 'Every take'
+        : Option.getOrElse(
+            Option.map(
+              Array.findFirst(
+                library.albums,
+                album => `album:${album.id}` === current,
+              ),
+              album => album.title,
+            ),
+            () => 'Album',
+          )
   return h.header(
     [
       h.Class(
-        'lcd flex flex-col gap-3 p-4 text-[11px] uppercase tracking-[0.2em]',
+        'lcd relative flex items-center gap-3 px-4 py-3 text-[11px] uppercase tracking-[0.2em]',
       ),
     ],
     [
-      h.div(
-        [h.Class('flex items-center justify-between gap-3')],
-        [
-          h.h1(
-            [h.Class('flex items-center gap-2 text-signal')],
-            [
-              h.span([
-                h.Class('size-1.5 rounded-full bg-signal'),
-                h.AriaHidden(true),
-              ]),
-              'Library',
-            ],
-          ),
-          h.span(
-            [h.Class('opacity-60')],
-            [`${library.songs.length} songs · ${library.albums.length} albums`],
-          ),
-        ],
+      h.span([
+        h.Class('size-1.5 shrink-0 rounded-full bg-signal'),
+        h.AriaHidden(true),
+      ]),
+      h.span(
+        [h.Class('min-w-0 truncate text-signal'), h.AriaHidden(true)],
+        [`${scopeLabel} ▾`],
       ),
-      h.p(
-        [h.Class('flex flex-wrap gap-x-3 gap-y-1 opacity-80')],
-        [
-          h.span([h.Class('text-signal')], [`${count('Released')} out`]),
-          h.span([], [`${count('Shadow')} teased`]),
-          h.span([h.Class('opacity-70')], [`${count('Private')} private`]),
-        ],
+      h.span(
+        [h.Class('ml-auto shrink-0 opacity-60'), h.AriaHidden(true)],
+        [`${visibleCount}`],
       ),
-      h.div(
-        [h.Class('flex items-center gap-1')],
+      // The native select covers the whole display, so any tap opens it.
+      h.select(
         [
-          segment('primary', 'Primary', model.filter._tag === 'Primary'),
-          segment('all', 'All takes', model.filter._tag === 'AllTakes'),
-          h.select(
-            [
-              h.Class(
-                `ml-auto max-w-36 min-w-0 cursor-pointer appearance-none truncate rounded-md bg-transparent py-1.5 pl-2 text-right uppercase tracking-[0.2em] ${isAlbum ? 'text-signal' : 'text-lcd-ink/70'}`,
-              ),
-              h.AriaLabel('Listen to an album'),
-              h.OnChange(value => Message.SelectedFilter({ value })),
-            ],
-            [
-              h.option(
-                [
-                  h.Value(isAlbum ? filterValue(model.filter) : ''),
-                  h.Selected(!isAlbum),
-                  h.Disabled(true),
-                ],
-                ['Album ▾'],
-              ),
-              ...Array.map(library.albums, album =>
-                h.option(
-                  [
-                    h.Value(`album:${album.id}`),
-                    h.Selected(
-                      filterValue(model.filter) === `album:${album.id}`,
-                    ),
-                  ],
-                  [album.title],
+          h.Class('absolute inset-0 cursor-pointer opacity-0'),
+          h.AriaLabel(`Show: ${scopeLabel}, ${visibleCount} songs`),
+          h.OnChange(value => Message.SelectedFilter({ value })),
+        ],
+        [
+          h.option(
+            [h.Value('primary'), h.Selected(current === 'primary')],
+            ['All songs'],
+          ),
+          h.option(
+            [h.Value('all'), h.Selected(current === 'all')],
+            ['Every take'],
+          ),
+          Array.isReadonlyArrayEmpty(library.albums)
+            ? h.empty
+            : h.optgroup(
+                [h.Attribute('label', 'Albums')],
+                Array.map(library.albums, album =>
+                  h.option(
+                    [
+                      h.Value(`album:${album.id}`),
+                      h.Selected(current === `album:${album.id}`),
+                    ],
+                    [album.title],
+                  ),
                 ),
               ),
-            ],
-          ),
         ],
       ),
     ],
@@ -452,7 +439,7 @@ const libraryView = (
   return h.div(
     [h.Class('flex flex-1 flex-col gap-4')],
     [
-      displayView(model, library, h),
+      displayView(model, library, songs.length, h),
       h.section(
         [h.Class('panel px-3 py-1')],
         [
