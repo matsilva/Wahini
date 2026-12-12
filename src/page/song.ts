@@ -1,5 +1,6 @@
 import { Array, Effect, Option, Schema, String } from 'effect'
 import { AsyncData, Command, Submodel, Update } from 'foldkit'
+import * as Dom from 'foldkit/dom'
 import { Html, HtmlBuilder } from 'foldkit/html'
 import { defineMessageUnion } from 'foldkit/message'
 import { pushUrl } from 'foldkit/navigation'
@@ -75,6 +76,7 @@ export const Model = Schema.Struct({
   lyricsDraft: Schema.String,
   lyricsSave: LyricsSave,
   maybeViewedVersionId: Schema.Option(LyricVersionId),
+  isEditingLyrics: Schema.Boolean,
   pendingDelete: PendingDelete,
   maybeError: Schema.Option(Schema.String),
   albumMenu: Listbox.Model,
@@ -112,6 +114,10 @@ export const Message = defineMessageUnion({
   SelectedLyricVersion: { versionId: LyricVersionId },
   ClickedBackToDraft: {},
   ClickedRestoreVersion: {},
+  ClickedEditLyrics: {},
+  ClickedCancelEditLyrics: {},
+  ClickedDoneEditingLyrics: {},
+  CompletedFocusLyrics: {},
   ClickedDismissError: {},
   SucceededUpdateSong: { song: Song },
   SucceededCreateAlbum: { album: Album, song: Song },
@@ -224,6 +230,16 @@ const NavigateToLibrary = Command.define('NavigateToLibrary', {
   ),
 })
 
+const lyricsEditorId = 'lyrics-editor'
+
+const FocusLyrics = Command.define('FocusLyrics', {
+  messages: [Message.CompletedFocusLyrics],
+  execute: Dom.focus(`#${lyricsEditorId}`).pipe(
+    Effect.ignore,
+    Effect.as(Message.CompletedFocusLyrics()),
+  ),
+})
+
 const UploadFile = Command.define('UploadFile', {
   args: { songId: SongId, file: Schema.instanceOf(File) },
   messages: [Message.SucceededUploadFile, Message.FailedUploadFile],
@@ -277,6 +293,7 @@ export const init = (songId: SongId): Update.Return<Model, Message> => ({
     lyricsDraft: '',
     lyricsSave: LyricsSave.Idle(),
     maybeViewedVersionId: Option.none(),
+    isEditingLyrics: false,
     pendingDelete: PendingDelete.None(),
     maybeError: Option.none(),
     albumMenu: Listbox.init({ id: 'song-album' }),
@@ -399,7 +416,12 @@ const foldVersionMenu = Update.foldChild({
   foldOutMessage:
     ({ value }: Listbox.Selected) =>
     (model: Model): UpdateReturn =>
-      value === 'draft'
+      Option.exists(AsyncData.getData(model.detail), detail =>
+        Option.exists(
+          Array.head(detail.lyricVersions),
+          latest => latest.id === value,
+        ),
+      )
         ? update(model, Message.ClickedBackToDraft())
         : update(
             model,
@@ -593,6 +615,8 @@ export const update = (model: Model, message: Message): UpdateReturn =>
       model: modifyFields(model, { maybeViewedVersionId: () => Option.none() }),
     }),
 
+    // Restoring opens the editor on the old text; Done saves it as a new
+    // version, so history is never rewritten.
     ClickedRestoreVersion: () =>
       Option.match(viewedVersion(model), {
         onNone: () => ({ model }),
@@ -600,9 +624,48 @@ export const update = (model: Model, message: Message): UpdateReturn =>
           model: modifyFields(model, {
             lyricsDraft: () => version.body,
             maybeViewedVersionId: () => Option.none(),
+            isEditingLyrics: () => true,
+            lyricsSave: () => LyricsSave.Idle(),
           }),
+          commands: [FocusLyrics()],
         }),
       }),
+
+    ClickedEditLyrics: () =>
+      Option.match(AsyncData.getData(model.detail), {
+        onNone: () => ({ model }),
+        onSome: detail => ({
+          model: modifyFields(model, {
+            lyricsDraft: () => latestLyrics(detail),
+            maybeViewedVersionId: () => Option.none(),
+            isEditingLyrics: () => true,
+            lyricsSave: () => LyricsSave.Idle(),
+          }),
+          commands: [FocusLyrics()],
+        }),
+      }),
+
+    ClickedCancelEditLyrics: () => ({
+      model: modifyFields(model, {
+        isEditingLyrics: () => false,
+        lyricsSave: () => LyricsSave.Idle(),
+      }),
+    }),
+
+    ClickedDoneEditingLyrics: () => {
+      const isUnchanged = Option.exists(
+        AsyncData.getData(model.detail),
+        detail => model.lyricsDraft === latestLyrics(detail),
+      )
+      if (isUnchanged) {
+        return {
+          model: modifyFields(model, { isEditingLyrics: () => false }),
+        }
+      }
+      return update(model, Message.ClickedSaveLyrics())
+    },
+
+    CompletedFocusLyrics: () => ({ model }),
 
     ClickedDismissError: () => ({
       model: modifyFields(model, { maybeError: () => Option.none() }),
@@ -655,7 +718,10 @@ export const update = (model: Model, message: Message): UpdateReturn =>
           ...detail,
           lyricVersions: Array.prepend(detail.lyricVersions, version),
         })),
-        { lyricsSave: () => LyricsSave.Idle() },
+        {
+          lyricsSave: () => LyricsSave.Idle(),
+          isEditingLyrics: () => false,
+        },
       ),
     }),
 
@@ -1113,81 +1179,72 @@ const takesView = (
     ],
   )
 
+const versionNumber = (detail: SongDetail, versionId: string): number =>
+  Option.getOrElse(
+    Option.map(
+      Array.findFirstIndex(
+        detail.lyricVersions,
+        version => version.id === versionId,
+      ),
+      index => detail.lyricVersions.length - index,
+    ),
+    () => 0,
+  )
+
 const versionMenuView = (
   model: Model,
   detail: SongDetail,
-  isDirty: boolean,
+  shown: LyricVersion,
   h: HtmlBuilder<Message>,
 ): Html => {
-  const versions = detail.lyricVersions
-  const numberOf = (versionId: string): number =>
+  const labelOf = (versionId: string): string =>
     Option.getOrElse(
       Option.map(
-        Array.findFirstIndex(versions, version => version.id === versionId),
-        index => versions.length - index,
+        Array.findFirst(
+          detail.lyricVersions,
+          version => version.id === versionId,
+        ),
+        version =>
+          `v${versionNumber(detail, versionId)} · ${formatDateTime(version.createdAt)}`,
       ),
-      () => 0,
+      () => versionId,
     )
-  const labelOf = (item: string): string =>
-    item === 'draft'
-      ? isDirty
-        ? 'Draft · unsaved'
-        : 'Draft'
-      : Option.getOrElse(
-          Option.map(
-            Array.findFirst(versions, version => version.id === item),
-            version =>
-              `v${numberOf(item)} · ${formatDateTime(version.createdAt)}`,
-          ),
-          () => item,
-        )
-  const current = Option.getOrElse(model.maybeViewedVersionId, () => 'draft')
+  const isLatest = Option.exists(
+    Array.head(detail.lyricVersions),
+    latest => latest.id === shown.id,
+  )
   return h.submodel({
     slotId: model.versionMenu.id,
     model: model.versionMenu,
     view: VersionMenu.view,
     viewInputs: {
-      items: ['draft', ...Array.map(versions, version => version.id)],
-      maybeSelectedValue: Option.some(current),
-      ariaLabel: `Lyrics version: ${labelOf(current)}`,
-      isButtonDisabled: Array.isReadonlyArrayEmpty(versions),
-      buttonClassName:
-        'lcd flex w-full items-center gap-3 px-4 py-3 text-left text-[11px] uppercase tracking-[0.2em] disabled:cursor-default',
+      items: Array.map(detail.lyricVersions, version => version.id),
+      maybeSelectedValue: Option.some(shown.id),
+      ariaLabel: `Lyrics version: ${labelOf(shown.id)}`,
+      className: 'min-w-0',
+      buttonClassName: `flex h-8 max-w-full items-center gap-2 rounded-md px-2 font-mono text-[10px] uppercase tracking-[0.2em] hover:text-signal ${isLatest ? 'text-ink-faint' : 'bg-signal/10 text-signal'}`,
       buttonContent: h.span(
-        [h.Class('flex w-full min-w-0 items-center gap-3')],
+        [h.Class('flex min-w-0 items-center gap-2')],
         [
-          h.span([
-            h.Class(
-              `size-1.5 shrink-0 rounded-full ${isDirty && current === 'draft' ? 'bg-signal' : 'bg-lcd-ink/40'}`,
-            ),
-            h.AriaHidden(true),
-          ]),
           h.span(
+            [h.Class('min-w-0 truncate')],
             [
-              h.Class(
-                `min-w-0 truncate ${current === 'draft' ? '' : 'text-signal'}`,
-              ),
-            ],
-            [labelOf(current)],
-          ),
-          h.span(
-            [h.Class('ml-auto shrink-0 opacity-60')],
-            [
-              Array.isReadonlyArrayEmpty(versions)
-                ? 'No versions yet'
-                : `${versions.length} saved ▾`,
+              isLatest
+                ? `${labelOf(shown.id)}`
+                : `Viewing ${labelOf(shown.id)}`,
             ],
           ),
+          detail.lyricVersions.length > 1
+            ? h.span([h.Class('shrink-0 opacity-60')], ['▾'])
+            : h.empty,
         ],
       ),
-      anchor: { placement: 'bottom-start', gap: 6 },
-      itemsClassName:
-        'lcd z-30 w-[calc(100vw-2rem)] p-1.5 text-[11px] uppercase tracking-[0.2em] outline-none sm:w-80',
+      isButtonDisabled: detail.lyricVersions.length < 2,
+      anchor: menuAnchor,
+      itemsClassName: menuItemsClass,
       itemsScrollClassName: 'max-h-[50dvh] overflow-y-auto',
       itemToConfig: (item, { isActive, isSelected }) => ({
-        className: `flex cursor-pointer items-center gap-3 rounded-md px-3 py-2.5 ${
-          isActive ? 'bg-lcd-ink/10' : ''
-        } ${isSelected ? 'text-signal' : 'text-lcd-ink'}`,
+        className: menuItemClass(isActive, isSelected),
         content: h.span([h.Class('min-w-0 truncate')], [labelOf(item)]),
       }),
     },
@@ -1195,43 +1252,167 @@ const versionMenuView = (
   })
 }
 
+// Lyrics read like a lyric sheet: section tags such as [Chorus] become
+// small labels, blank lines become breathing room.
+const isSectionTag = (line: string): boolean => /^\s*\[.+\]\s*$/.test(line)
+
+const lyricSheetView = (body: string, h: HtmlBuilder<Message>): Html =>
+  h.span(
+    [h.Class('flex flex-col')],
+    Array.map(body.split('\n'), line =>
+      isSectionTag(line)
+        ? h.span(
+            [
+              h.Class(
+                'mt-3 block font-mono text-[10px] uppercase tracking-[0.25em] text-ink-faint first:mt-0',
+              ),
+            ],
+            [line.trim().slice(1, -1)],
+          )
+        : String.isEmpty(line.trim())
+          ? h.span([h.Class('block h-4'), h.AriaHidden(true)])
+          : h.span([h.Class('block')], [line]),
+    ),
+  )
+
 const lyricsView = (
+  model: Model,
+  detail: SongDetail,
+  h: HtmlBuilder<Message>,
+): Html =>
+  Option.match(
+    Option.orElse(viewedVersion(model), () => Array.head(detail.lyricVersions)),
+    {
+      onNone: () =>
+        h.button(
+          [
+            h.Type('button'),
+            h.Class(
+              'panel flex flex-col items-center gap-2 px-4 py-14 text-center hover:text-signal',
+            ),
+            h.OnClick(Message.ClickedEditLyrics()),
+          ],
+          [
+            h.span([h.Class('label')], ['No lyrics yet']),
+            h.span([h.Class('text-sm text-ink-soft')], ['Tap to write']),
+          ],
+        ),
+      onSome: shown => {
+        const isLatest = Option.isNone(model.maybeViewedVersionId)
+        return h.div(
+          [h.Class('flex flex-col gap-1')],
+          [
+            h.div(
+              [h.Class('flex items-center')],
+              [versionMenuView(model, detail, shown, h)],
+            ),
+            isLatest
+              ? h.button(
+                  [
+                    h.Type('button'),
+                    h.Class(
+                      'panel px-5 py-4 text-left text-[17px] leading-7 hover:border-signal/40',
+                    ),
+                    h.AriaLabel('Lyrics. Tap to edit.'),
+                    h.OnClick(Message.ClickedEditLyrics()),
+                  ],
+                  [lyricSheetView(shown.body, h)],
+                )
+              : h.div(
+                  [
+                    h.Class(
+                      'rounded-2xl border border-dashed border-signal/40 px-5 py-4 text-[17px] leading-7 text-ink-soft',
+                    ),
+                  ],
+                  [lyricSheetView(shown.body, h)],
+                ),
+          ],
+        )
+      },
+    },
+  )
+
+// Full-screen editor. On a phone the keyboard covers half the screen, so
+// editing takes the whole face: Cancel and Done sit at the top, where the
+// keyboard can't hide them, and the text gets every remaining line.
+const lyricsEditorView = (
   model: Model,
   detail: SongDetail,
   h: HtmlBuilder<Message>,
 ): Html => {
   const isDirty = model.lyricsDraft !== latestLyrics(detail)
+  const isSaving = model.lyricsSave._tag === 'Saving'
   return h.div(
-    [h.Class('flex flex-1 flex-col gap-2')],
     [
-      versionMenuView(model, detail, isDirty, h),
-      Option.match(viewedVersion(model), {
-        onNone: () =>
-          h.textarea([
-            h.Class(
-              'field min-h-[50dvh] flex-1 font-mono text-[15px] leading-7',
-            ),
-            h.AriaLabel('Lyrics'),
-            h.Placeholder('Verse 1…'),
-            h.Value(model.lyricsDraft),
-            h.OnInput(value => Message.ChangedLyrics({ value })),
-          ]),
-        onSome: version =>
-          h.pre(
+      h.Class('fixed inset-0 z-50 flex flex-col bg-alu'),
+      h.Role('dialog'),
+      h.AriaLabel(`Edit lyrics for ${detail.song.title}`),
+    ],
+    [
+      h.div(
+        [
+          h.Class(
+            'flex items-center gap-3 border-b border-alu-dark px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2',
+          ),
+        ],
+        [
+          h.button(
             [
-              h.Class(
-                'panel min-h-[50dvh] flex-1 whitespace-pre-wrap p-4 font-mono text-[15px] leading-7',
+              h.Type('button'),
+              h.Class('key h-10 min-h-0 px-3 text-xs'),
+              h.OnClick(Message.ClickedCancelEditLyrics()),
+            ],
+            ['Cancel'],
+          ),
+          h.div(
+            [h.Class('flex min-w-0 flex-1 flex-col items-center')],
+            [
+              h.span(
+                [h.Class('max-w-full truncate text-sm font-medium')],
+                [detail.song.title],
+              ),
+              h.span(
+                [h.Class('label text-[9px]'), h.AriaLive('polite')],
+                [
+                  LyricsSave.match(model.lyricsSave, {
+                    Idle: () => (isDirty ? 'Unsaved' : 'No changes'),
+                    Saving: () => 'Saving…',
+                    Failed: () => 'Not saved',
+                  }),
+                ],
               ),
             ],
-            [String.isEmpty(version.body) ? '(empty)' : version.body],
           ),
-      }),
+          h.button(
+            [
+              h.Type('button'),
+              h.Class('key key-signal h-10 min-h-0 px-4 text-xs'),
+              h.Disabled(isSaving),
+              h.OnClick(Message.ClickedDoneEditingLyrics()),
+            ],
+            [isSaving ? '…' : 'Done'],
+          ),
+        ],
+      ),
       LyricsSave.match(model.lyricsSave, {
         Idle: () => h.empty,
         Saving: () => h.empty,
         Failed: ({ reason }) =>
-          h.p([h.Role('alert'), h.Class('px-1 text-sm text-signal')], [reason]),
+          h.p(
+            [h.Role('alert'), h.Class('px-4 pt-2 text-sm text-signal')],
+            [reason],
+          ),
       }),
+      h.textarea([
+        h.Id(lyricsEditorId),
+        h.Class(
+          'min-h-0 flex-1 resize-none bg-transparent px-5 py-4 text-[17px] leading-7 outline-none placeholder:text-ink-faint',
+        ),
+        h.AriaLabel('Lyrics'),
+        h.Placeholder('[Verse 1]\nStart writing…'),
+        h.Value(model.lyricsDraft),
+        h.OnInput(value => Message.ChangedLyrics({ value })),
+      ]),
     ],
   )
 }
@@ -1306,33 +1487,46 @@ const dockActionsView = (
   h: HtmlBuilder<Message>,
 ): ReadonlyArray<Html> => {
   if (model.tab === 'Lyrics') {
-    const isDirty = model.lyricsDraft !== latestLyrics(detail)
     return Option.match(viewedVersion(model), {
       onNone: () => [
         h.button(
           [
             h.Type('button'),
-            h.Class('key key-signal h-12 flex-1 text-sm'),
-            h.Disabled(!isDirty || model.lyricsSave._tag === 'Saving'),
-            h.OnClick(Message.ClickedSaveLyrics()),
+            h.Class('key key-ink h-12 flex-1 text-sm'),
+            h.OnClick(Message.ClickedEditLyrics()),
           ],
           [
-            model.lyricsSave._tag === 'Saving'
-              ? 'Saving…'
-              : isDirty
-                ? 'Save version'
-                : 'Saved',
+            Array.isReadonlyArrayEmpty(detail.lyricVersions)
+              ? '✎ Write lyrics'
+              : '✎ Edit',
           ],
         ),
+        ...Option.match(detail.song.maybePrimaryTakeId, {
+          onNone: () => [],
+          onSome: takeId =>
+            isPlayerActive
+              ? []
+              : [
+                  h.button(
+                    [
+                      h.Type('button'),
+                      h.Class('key key-signal h-12 w-14 shrink-0 px-0'),
+                      h.AriaLabel('Play the primary take'),
+                      h.OnClick(Message.ClickedPlayTake({ takeId })),
+                    ],
+                    ['▶'],
+                  ),
+                ],
+        }),
       ],
-      onSome: () => [
+      onSome: version => [
         h.button(
           [
             h.Type('button'),
             h.Class('key h-12 flex-1 text-sm'),
             h.OnClick(Message.ClickedBackToDraft()),
           ],
-          ['← Draft'],
+          ['← Latest'],
         ),
         h.button(
           [
@@ -1340,7 +1534,7 @@ const dockActionsView = (
             h.Class('key key-ink h-12 flex-1 text-sm'),
             h.OnClick(Message.ClickedRestoreVersion()),
           ],
-          ['Restore'],
+          [`Restore v${versionNumber(detail, version.id)}`],
         ),
       ],
     })
@@ -1417,6 +1611,7 @@ const detailView = (
         dockActionsView(model, detail, isPlayerActive, h),
         h,
       ),
+      model.isEditingLyrics ? lyricsEditorView(model, detail, h) : h.empty,
     ],
   )
 
