@@ -17,7 +17,7 @@ import {
   formatDuration,
   formatTakeNumber,
 } from '../shared/domain'
-import { asyncView, indexLabel, pageHeaderView, releaseChipView } from '../ui'
+import { asyncView, dockView, releaseMarkView } from '../ui'
 
 // DOMAIN
 
@@ -215,44 +215,40 @@ export const update = (model: Model, message: Message) =>
 
 // VIEW
 
-const playKey = (
-  takeId: string,
-  label: string,
-  h: HtmlBuilder<Message>,
-): Html =>
-  h.button(
-    [
-      h.Type('button'),
-      h.Class('key size-10 shrink-0 px-0'),
-      h.AriaLabel(label),
-      h.OnClick(Message.ClickedPlayTake({ takeId })),
-    ],
-    ['▶'],
-  )
-
 const takeRowView = (song: Song, take: Take, h: HtmlBuilder<Message>): Html =>
   h.keyed('li')(
     take.id,
-    [h.Class('flex items-center gap-3 py-1.5 pl-2')],
     [
-      playKey(
-        take.id,
-        `Play ${song.title} ${formatTakeNumber(take.number)}`,
-        h,
+      h.Class(
+        'flex items-center gap-3 py-1 pl-3 font-mono text-[11px] uppercase tracking-[0.15em]',
+      ),
+    ],
+    [
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key size-8 min-h-0 shrink-0 px-0 text-[10px]'),
+          h.AriaLabel(`Play ${song.title} ${formatTakeNumber(take.number)}`),
+          h.OnClick(Message.ClickedPlayTake({ takeId: take.id })),
+        ],
+        ['▶'],
       ),
       h.span(
-        [h.Class('font-mono text-xs tracking-widest')],
+        [h.Class('shrink-0 whitespace-nowrap')],
         [formatTakeNumber(take.number)],
       ),
       Option.contains(song.maybePrimaryTakeId, take.id)
-        ? h.span([h.Class('chip text-signal')], ['★ Primary'])
+        ? h.span(
+            [h.Class('shrink-0 whitespace-nowrap text-signal')],
+            ['★ Primary'],
+          )
         : h.empty,
       h.span(
-        [h.Class('truncate text-sm text-ink-soft')],
+        [h.Class('min-w-0 truncate normal-case tracking-normal text-ink-soft')],
         [Option.getOrElse(take.maybeLabel, () => '')],
       ),
       h.span(
-        [h.Class('ml-auto font-mono text-xs text-ink-faint')],
+        [h.Class('ml-auto shrink-0 text-ink-faint')],
         [
           Option.match(take.maybeDurationMs, {
             onNone: () => '--:--',
@@ -265,54 +261,63 @@ const takeRowView = (song: Song, take: Take, h: HtmlBuilder<Message>): Html =>
 
 const songRowView = (
   entry: SongWithTakes,
-  index: number,
+  albumTitles: ReadonlyMap<string, string>,
   filter: Filter,
   h: HtmlBuilder<Message>,
 ): Html => {
   const { song, takes } = entry
   const maybePrimary = primaryTakeOf(song, takes)
+  const maybeAlbumTitle = Option.flatMap(song.maybeAlbumId, albumId =>
+    Option.fromUndefinedOr(albumTitles.get(albumId)),
+  )
   return h.keyed('li')(
     song.id,
-    [h.Class('py-3')],
+    [h.Class('py-2')],
     [
       h.div(
         [h.Class('flex items-center gap-3')],
         [
           Option.match(maybePrimary, {
             onNone: () =>
-              h.span([h.Class('key size-10 shrink-0 px-0 opacity-40')], ['–']),
-            onSome: take => playKey(take.id, `Play ${song.title}`, h),
-          }),
-          h.span(
-            [h.Class('w-6 shrink-0 font-mono text-xs text-ink-faint')],
-            [indexLabel(index)],
-          ),
-          h.div(
-            [
-              h.Class(
-                'flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3',
+              h.span([h.Class('key size-9 shrink-0 px-0 opacity-40')], ['–']),
+            onSome: take =>
+              h.button(
+                [
+                  h.Type('button'),
+                  h.Class('key size-9 min-h-0 shrink-0 px-0 text-xs'),
+                  h.AriaLabel(`Play ${song.title}`),
+                  h.OnClick(Message.ClickedPlayTake({ takeId: take.id })),
+                ],
+                ['▶'],
               ),
+          }),
+          h.a(
+            [
+              h.Href(songRouter({ songId: song.id })),
+              h.Class('group flex min-w-0 flex-1 flex-col'),
             ],
             [
-              h.a(
-                [
-                  h.Href(songRouter({ songId: song.id })),
-                  h.Class(
-                    'w-full min-w-0 truncate text-lg hover:text-signal sm:w-auto sm:flex-1',
-                  ),
-                ],
+              h.span(
+                [h.Class('truncate group-hover:text-signal')],
                 [song.title],
               ),
-              h.div(
-                [h.Class('flex shrink-0 items-center gap-2')],
+              h.span(
                 [
-                  releaseChipView(song.status, h),
-                  h.span(
-                    [h.Class('label shrink-0')],
-                    [
-                      `${takes.length} ${takes.length === 1 ? 'take' : 'takes'}`,
-                    ],
+                  h.Class(
+                    'flex min-w-0 items-center gap-2 font-mono text-[10px] uppercase tracking-[0.15em] text-ink-faint',
                   ),
+                ],
+                [
+                  releaseMarkView(song.status, h),
+                  h.span(
+                    [h.Class('shrink-0 whitespace-nowrap')],
+                    [`${takes.length} TK`],
+                  ),
+                  Option.match(maybeAlbumTitle, {
+                    onNone: () => h.empty,
+                    onSome: title =>
+                      h.span([h.Class('truncate')], [`· ${title}`]),
+                  }),
                 ],
               ),
             ],
@@ -320,19 +325,16 @@ const songRowView = (
           h.a(
             [
               h.Href(captureRouter({ maybeSongId: Option.some(song.id) })),
-              h.Class('key shrink-0 px-3'),
+              h.Class('key size-9 min-h-0 shrink-0 px-0'),
               h.AriaLabel(`Record a new take of ${song.title}`),
             ],
-            [
-              h.span([h.AriaHidden(true)], ['+']),
-              h.span([h.Class('hidden sm:inline')], ['\u00a0Take']),
-            ],
+            ['+'],
           ),
         ],
       ),
       filter._tag === 'AllTakes' && Array.isReadonlyArrayNonEmpty(takes)
         ? h.ul(
-            [h.Class('mt-2 ml-12 border-l border-alu-dark')],
+            [h.Class('mt-1 ml-[1.1rem] border-l border-alu-dark')],
             Array.map(takes, take => takeRowView(song, take, h)),
           )
         : h.empty,
@@ -340,113 +342,172 @@ const songRowView = (
   )
 }
 
-const filterView = (
-  model: Model,
-  library: Library,
-  h: HtmlBuilder<Message>,
-): Html =>
-  h.div(
-    [h.Class('flex flex-wrap items-center gap-2')],
-    [
-      h.label([h.Class('label'), h.For('library-filter')], ['Listen to']),
-      h.select(
-        [
-          h.Id('library-filter'),
-          h.Class('field w-auto min-w-48 py-2'),
-          h.OnChange(value => Message.SelectedFilter({ value })),
-        ],
-        [
-          h.option(
-            [h.Value('primary'), h.Selected(model.filter._tag === 'Primary')],
-            ['Primary takes'],
-          ),
-          h.option(
-            [h.Value('all'), h.Selected(model.filter._tag === 'AllTakes')],
-            ['Every take'],
-          ),
-          ...Array.map(library.albums, album =>
-            h.option(
-              [
-                h.Value(`album:${album.id}`),
-                h.Selected(filterValue(model.filter) === `album:${album.id}`),
-              ],
-              [`Album · ${album.title}`],
-            ),
-          ),
-        ],
-      ),
-      h.button(
-        [
-          h.Type('button'),
-          h.Class('key key-signal ml-auto'),
-          h.OnClick(Message.ClickedPlayAll()),
-        ],
-        ['▶ Play all'],
-      ),
-    ],
-  )
-
-const libraryView = (
+// DISPLAY: counts and the listening filter, like a recorder's screen.
+const displayView = (
   model: Model,
   library: Library,
   h: HtmlBuilder<Message>,
 ): Html => {
-  const songs = visibleSongs(library, model.filter)
-  return h.div(
-    [h.Class('flex flex-col gap-4')],
+  const count = (status: string) =>
+    Array.filter(library.songs, ({ song }) => song.status === status).length
+  const segment = (value: string, label: string, isActive: boolean) =>
+    h.button(
+      [
+        h.Type('button'),
+        h.Class(
+          `whitespace-nowrap rounded-md px-2.5 py-1.5 ${isActive ? 'bg-lcd-ink text-lcd' : 'text-lcd-ink/70 hover:text-lcd-ink'}`,
+        ),
+        h.AriaPressed(isActive ? 'true' : 'false'),
+        h.OnClick(Message.SelectedFilter({ value })),
+      ],
+      [label],
+    )
+  const isAlbum =
+    model.filter._tag !== 'Primary' && model.filter._tag !== 'AllTakes'
+  return h.header(
     [
-      filterView(model, library, h),
-      h.section(
-        [h.Class('panel px-4 py-1')],
+      h.Class(
+        'lcd flex flex-col gap-3 p-4 text-[11px] uppercase tracking-[0.2em]',
+      ),
+    ],
+    [
+      h.div(
+        [h.Class('flex items-center justify-between gap-3')],
         [
-          Array.match(songs, {
-            onEmpty: () =>
-              h.div(
-                [h.Class('flex flex-col items-center gap-3 py-12 text-center')],
-                [
-                  h.p([h.Class('label')], ['Nothing here yet']),
-                  h.a(
-                    [
-                      h.Href(captureRouter({ maybeSongId: Option.none() })),
-                      h.Class('key key-signal'),
-                    ],
-                    ['● Capture an idea'],
-                  ),
-                ],
+          h.h1(
+            [h.Class('flex items-center gap-2 text-signal')],
+            [
+              h.span([
+                h.Class('size-1.5 rounded-full bg-signal'),
+                h.AriaHidden(true),
+              ]),
+              'Library',
+            ],
+          ),
+          h.span(
+            [h.Class('opacity-60')],
+            [`${library.songs.length} songs · ${library.albums.length} albums`],
+          ),
+        ],
+      ),
+      h.p(
+        [h.Class('flex flex-wrap gap-x-3 gap-y-1 opacity-80')],
+        [
+          h.span([h.Class('text-signal')], [`${count('Released')} out`]),
+          h.span([], [`${count('Shadow')} teased`]),
+          h.span([h.Class('opacity-70')], [`${count('Private')} private`]),
+        ],
+      ),
+      h.div(
+        [h.Class('flex items-center gap-1')],
+        [
+          segment('primary', 'Primary', model.filter._tag === 'Primary'),
+          segment('all', 'All takes', model.filter._tag === 'AllTakes'),
+          h.select(
+            [
+              h.Class(
+                `ml-auto max-w-36 min-w-0 cursor-pointer appearance-none truncate rounded-md bg-transparent py-1.5 pl-2 text-right uppercase tracking-[0.2em] ${isAlbum ? 'text-signal' : 'text-lcd-ink/70'}`,
               ),
-            onNonEmpty: nonEmptySongs =>
-              h.ol(
-                [h.Class('divide-y divide-alu-dark')],
-                Array.map(nonEmptySongs, (entry, index) =>
-                  songRowView(entry, index, model.filter, h),
+              h.AriaLabel('Listen to an album'),
+              h.OnChange(value => Message.SelectedFilter({ value })),
+            ],
+            [
+              h.option(
+                [
+                  h.Value(isAlbum ? filterValue(model.filter) : ''),
+                  h.Selected(!isAlbum),
+                  h.Disabled(true),
+                ],
+                ['Album ▾'],
+              ),
+              ...Array.map(library.albums, album =>
+                h.option(
+                  [
+                    h.Value(`album:${album.id}`),
+                    h.Selected(
+                      filterValue(model.filter) === `album:${album.id}`,
+                    ),
+                  ],
+                  [album.title],
                 ),
               ),
-          }),
+            ],
+          ),
         ],
       ),
     ],
   )
 }
 
-export const view = Submodel.defineView<Model, Message>((model, h): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-6')],
+const libraryView = (
+  model: Model,
+  library: Library,
+  isPlayerActive: boolean,
+  h: HtmlBuilder<Message>,
+): Html => {
+  const songs = visibleSongs(library, model.filter)
+  const albumTitles = new Map<string, string>(
+    Array.map(library.albums, album => [album.id, album.title]),
+  )
+  return h.div(
+    [h.Class('flex flex-1 flex-col gap-4')],
     [
-      pageHeaderView(
-        'Library',
-        'Songs',
+      displayView(model, library, h),
+      h.section(
+        [h.Class('panel px-3 py-1')],
+        [
+          Array.match(songs, {
+            onEmpty: () =>
+              h.div(
+                [h.Class('flex flex-col items-center gap-3 py-12 text-center')],
+                [h.p([h.Class('label')], ['Nothing here yet'])],
+              ),
+            onNonEmpty: nonEmptySongs =>
+              h.ol(
+                [h.Class('divide-y divide-alu-dark')],
+                Array.map(nonEmptySongs, entry =>
+                  songRowView(entry, albumTitles, model.filter, h),
+                ),
+              ),
+          }),
+        ],
+      ),
+      dockView(
+        isPlayerActive,
         [
           h.a(
             [
               h.Href(captureRouter({ maybeSongId: Option.none() })),
-              h.Class('key key-ink'),
+              h.Class('key key-ink h-12 flex-1 text-sm'),
             ],
             ['● New idea'],
           ),
+          Array.isReadonlyArrayEmpty(songs) || isPlayerActive
+            ? h.empty
+            : h.button(
+                [
+                  h.Type('button'),
+                  h.Class('key key-signal h-12 flex-1 text-sm'),
+                  h.OnClick(Message.ClickedPlayAll()),
+                ],
+                ['▶ Play'],
+              ),
         ],
         h,
       ),
-      asyncView(model.library, library => libraryView(model, library, h), h),
     ],
-  ),
+  )
+}
+
+export interface ViewInputs {
+  readonly isPlayerActive: boolean
+}
+
+export const view = Submodel.defineView<Model, Message, ViewInputs>(
+  (model, { isPlayerActive }, h): Html =>
+    asyncView(
+      model.library,
+      library => libraryView(model, library, isPlayerActive, h),
+      h,
+    ),
 )

@@ -59,3 +59,7 @@ mise exec node@24.24.0 -- bun run logs -- --since 1h --limit 200   # or --tail t
 ```
 
 It reads the `production` stage. Every request is logged ("Sent HTTP response" with method, path, status), and failures log their full cause in place of that message. Credentials come from `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` in the environment, or a one-time `bunx alchemy profile edit --add Cloudflare` browser login (its default scopes include Workers Observability read). Deploy runs are in the fork's GitHub Actions (`gh run list -w Deploy`).
+
+## Layout rules (Teenage Engineering-style device face)
+
+Every screen is laid out like a device: a **display** (dark `lcd` panel) at the top holds identity and status and takes the spare height; the **content** scrolls in the middle; the **primary action** stays docked at the bottom in thumb reach (sticky, and it steps aside when the player bar is showing). Secondary actions go in the display's top corner. Keep type small and dense, labels in mono caps, no decorative space that pushes actions below the fold. `src/page/stream.ts` is the reference.
