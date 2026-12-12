@@ -6,6 +6,7 @@
     "dev": "AUDETIC_LOCAL_STATE=1 alchemy dev",
     "deploy": "alchemy deploy --stage production",
     "logs": "alchemy logs --stage production",
+    "seed": "bun scripts/seed-sample-data.ts",
     "destroy": "alchemy destroy --stage production",
     "dev:web": "vite",
     "build": "vite build",

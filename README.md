@@ -111,6 +111,7 @@ The stack is CAFE: **C**loudflare, **A**lchemy, **F**oldkit, **E**ffect.
 ```sh
 cp .env.example .env
 bun run dev          # the whole stack locally (Worker, D1, R2, app) at http://localhost:1337
+bun run seed         # fill the local app with 3 sample albums and 38 songs
 bun run test
 bun run typecheck
 bun run lint
