@@ -308,16 +308,7 @@ const catalogView = (
               ),
             ],
             [
-              h.span(
-                [h.Class('flex items-center gap-2 text-signal')],
-                [
-                  h.span([
-                    h.Class('size-1.5 rounded-full bg-signal'),
-                    h.AriaHidden(true),
-                  ]),
-                  'Now streaming',
-                ],
-              ),
+              h.span([h.Class('text-lcd-dim')], ['Now streaming']),
               fanCallView(viewer, h),
             ],
           ),
