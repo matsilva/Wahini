@@ -994,33 +994,50 @@ const takeView = (
                   ),
                 ],
                 [
+                  isPrimary
+                    ? h.span([h.Class('text-signal')], ['Primary · '])
+                    : h.empty,
                   `${Option.match(take.maybeDurationMs, { onNone: () => '--:--', onSome: formatDuration })} · ${take.source === 'Recording' ? 'Rec' : 'Upload'} · ${formatDateTime(take.createdAt)}`,
                 ],
               ),
             ],
           ),
+          // Primary-take selector: a radio LED, one lit per song. Lit = this
+          // take is the one fans hear; tap a dark one to switch to it.
           isPrimary
             ? h.span(
                 [
-                  h.Class(
-                    'flex size-9 shrink-0 items-center justify-center text-signal',
-                  ),
-                  h.Title('Primary take'),
+                  h.Class('flex size-9 shrink-0 items-center justify-center'),
+                  h.Title('Primary take: the one fans hear'),
                   h.AriaLabel(`${takeName} is the primary take`),
                 ],
-                ['★'],
+                [
+                  h.span([
+                    h.Class(
+                      'size-3 rounded-full bg-signal shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-signal)_20%,transparent),0_0_8px_var(--color-signal)]',
+                    ),
+                    h.AriaHidden(true),
+                  ]),
+                ],
               )
             : h.button(
                 [
                   h.Type('button'),
                   h.Class(
-                    'flex size-9 shrink-0 items-center justify-center rounded-md text-ink-faint hover:text-signal',
+                    'group flex size-9 shrink-0 items-center justify-center rounded-md',
                   ),
-                  h.Title('Make primary'),
+                  h.Title('Make this the primary take'),
                   h.AriaLabel(`Make ${takeName} the primary take`),
                   h.OnClick(Message.ClickedMakePrimary({ takeId: take.id })),
                 ],
-                ['☆'],
+                [
+                  h.span([
+                    h.Class(
+                      'size-3 rounded-full border-2 border-ink-faint group-hover:border-signal',
+                    ),
+                    h.AriaHidden(true),
+                  ]),
+                ],
               ),
           h.button(
             [
