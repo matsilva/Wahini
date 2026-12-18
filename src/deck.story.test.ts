@@ -157,4 +157,109 @@ describe('deck', () => {
       Command.resolve(DropStashedTake, Message.CompletedDropStashedTake()),
     )
   })
+
+  test('a captured take can be discarded after confirming, from every save step but an upload', () => {
+    const steps = [
+      { _tag: 'Choosing' as const },
+      { _tag: 'NamingSong' as const, title: 'Idea' },
+      { _tag: 'Confirming' as const, songId, title: 'Night Drive' },
+      {
+        _tag: 'Failed' as const,
+        target: { _tag: 'ExistingSong' as const, songId, title: 'Night Drive' },
+        reason: 'No connection.',
+      },
+    ]
+    steps.forEach(step =>
+      story(
+        update,
+        given(
+          modifyFields(initModel(), {
+            deck: () => Deck.Captured({ take, step }),
+            stashed: () => [take],
+            maybePresetSongId: () => Option.some(songId),
+          }),
+        ),
+        message(Message.ClickedDiscard({ id: take.id })),
+        model(confirming => {
+          expect(confirming.deck._tag).toBe('Captured')
+          expect(confirming.maybePendingDiscardId).toEqual(Option.some(take.id))
+        }),
+        message(Message.ClickedConfirmDiscard()),
+        Command.expectExact(DropStashedTake),
+        Command.resolve(DropStashedTake, Message.CompletedDropStashedTake()),
+        model(discarded => {
+          expect(discarded.deck._tag).toBe('Ready')
+          expect(discarded.stashed).toEqual([])
+          expect(discarded.maybePendingDiscardId).toEqual(Option.none())
+          expect(discarded.maybePresetSongId).toEqual(Option.some(songId))
+        }),
+        expectNoOutMessage(),
+      ),
+    )
+  })
+
+  test('keeping a take cancels the discard', () => {
+    story(
+      update,
+      given(
+        modifyFields(initModel(), {
+          deck: () => Deck.Captured({ take, step: { _tag: 'Choosing' } }),
+          stashed: () => [take],
+        }),
+      ),
+      message(Message.ClickedDiscard({ id: take.id })),
+      message(Message.ClickedKeepTake()),
+      model(kept => {
+        expect(kept.deck._tag).toBe('Captured')
+        expect(kept.stashed).toEqual([take])
+        expect(kept.maybePendingDiscardId).toEqual(Option.none())
+      }),
+      message(Message.ClickedConfirmDiscard()),
+      model(stillKept => {
+        expect(stillKept.deck._tag).toBe('Captured')
+      }),
+    )
+  })
+
+  test('a take that is uploading cannot be discarded', () => {
+    story(
+      update,
+      given(
+        modifyFields(initModel(), {
+          deck: () =>
+            Deck.Captured({
+              take,
+              step: {
+                _tag: 'Saving',
+                target: { _tag: 'NewSong', title: 'Night Drive' },
+              },
+            }),
+          stashed: () => [take],
+        }),
+      ),
+      message(Message.ClickedDiscard({ id: take.id })),
+      message(Message.ClickedConfirmDiscard()),
+      model(saving => {
+        expect(saving.deck._tag).toBe('Captured')
+        expect(saving.stashed).toEqual([take])
+        expect(saving.maybePendingDiscardId).toEqual(Option.none())
+      }),
+    )
+  })
+
+  test('an unsaved take on the device can be discarded from the list', () => {
+    const other: StashedTake = { ...take, id: 'stash-2', capturedAt: 2_000 }
+    story(
+      update,
+      given(modifyFields(initModel(), { stashed: () => [take, other] })),
+      message(Message.ClickedDiscard({ id: other.id })),
+      message(Message.ClickedConfirmDiscard()),
+      Command.expectExact(DropStashedTake),
+      Command.resolve(DropStashedTake, Message.CompletedDropStashedTake()),
+      model(discarded => {
+        expect(discarded.deck._tag).toBe('Ready')
+        expect(discarded.stashed).toEqual([take])
+      }),
+    )
+  })
 })

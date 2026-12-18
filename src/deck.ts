@@ -89,6 +89,7 @@ export const Model = Schema.Struct({
   maybePresetSongId: Schema.Option(SongId),
   songs: SongChoicesData.schema,
   stashed: Schema.Array(StashedTake),
+  maybePendingDiscardId: Schema.Option(Schema.String),
   maybeNotice: Schema.Option(Schema.String),
 })
 export type Model = typeof Model.Type
@@ -99,7 +100,9 @@ export const Message = defineMessageUnion({
   ClickedRecord: {},
   ClickedPause: {},
   ClickedStop: {},
-  ClickedDiscard: {},
+  ClickedDiscard: { id: Schema.String },
+  ClickedKeepTake: {},
+  ClickedConfirmDiscard: {},
   ClickedNewSong: {},
   ChangedNewSongTitle: { value: Schema.String },
   SubmittedNewSong: {},
@@ -144,6 +147,7 @@ export const initModel = (): Model => ({
   maybePresetSongId: Option.none(),
   songs: SongChoicesData.Idle(),
   stashed: [],
+  maybePendingDiscardId: Option.none(),
   maybeNotice: Option.none(),
 })
 
@@ -444,12 +448,29 @@ const ensureSongsLoaded = (model: Model) =>
         commands: [LoadSongs()] as const,
       }
 
+// NOTE: A take that is uploading cannot be discarded: the upload would still
+// land on the server after the device copy is gone.
+const canDiscard = (model: Model, id: string): boolean =>
+  Deck.match(model.deck, {
+    Captured: ({ take, step }) => take.id === id && step._tag !== 'Saving',
+    Ready: () => Array.some(model.stashed, take => take.id === id),
+    MicBlocked: () => Array.some(model.stashed, take => take.id === id),
+    Arming: () => false,
+    Recording: () => false,
+    Paused: () => false,
+    Stopping: () => false,
+  })
+
+const isPendingDiscard = (model: Model, id: string): boolean =>
+  Option.exists(model.maybePendingDiscardId, pendingId => pendingId === id)
+
 export const informRouteEntered = (
   model: Model,
   maybeSongId: Option.Option<SongId>,
 ): UpdateReturn => ({
   model: modifyFields(model, {
     maybePresetSongId: () => maybeSongId,
+    maybePendingDiscardId: () => Option.none(),
     songs: () =>
       AsyncData.isSuccess(model.songs)
         ? model.songs
@@ -501,6 +522,7 @@ export const update = (model: Model, message: Message) =>
         Ready: () => ({
           model: modifyFields(withDeck(model, Deck.Arming()), {
             level: () => 0,
+            maybePendingDiscardId: () => Option.none(),
             maybeNotice: () => Option.none(),
           }),
         }),
@@ -534,22 +556,42 @@ export const update = (model: Model, message: Message) =>
       }
     },
 
-    ClickedDiscard: () =>
-      Deck.match<UpdateReturn>(model.deck, {
-        Captured: ({ take }) => ({
-          model: modifyFields(withDeck(model, Deck.Ready()), {
-            stashed: () =>
-              Array.filter(model.stashed, stashed => stashed.id !== take.id),
-          }),
-          commands: [DropStashedTake({ id: take.id })],
-        }),
-        Ready: () => ({ model }),
-        Arming: () => ({ model: withDeck(model, Deck.Ready()) }),
-        Recording: () => ({ model }),
-        Paused: () => ({ model }),
-        Stopping: () => ({ model }),
-        MicBlocked: () => ({ model: withDeck(model, Deck.Ready()) }),
+    ClickedDiscard: ({ id }) =>
+      canDiscard(model, id)
+        ? {
+            model: modifyFields(model, {
+              maybePendingDiscardId: () => Option.some(id),
+            }),
+          }
+        : { model },
+
+    ClickedKeepTake: () => ({
+      model: modifyFields(model, {
+        maybePendingDiscardId: () => Option.none(),
       }),
+    }),
+
+    ClickedConfirmDiscard: () =>
+      Option.match(
+        Option.filter(model.maybePendingDiscardId, id => canDiscard(model, id)),
+        {
+          onNone: () => ({
+            model: modifyFields(model, {
+              maybePendingDiscardId: () => Option.none(),
+            }),
+          }),
+          onSome: id => ({
+            model: modifyFields(model, {
+              deck: () =>
+                model.deck._tag === 'Captured' ? Deck.Ready() : model.deck,
+              stashed: () =>
+                Array.filter(model.stashed, stashed => stashed.id !== id),
+              maybePendingDiscardId: () => Option.none(),
+            }),
+            commands: [DropStashedTake({ id })],
+          }),
+        },
+      ),
 
     ClickedNewSong: () =>
       Deck.match<UpdateReturn>(model.deck, {
@@ -658,9 +700,12 @@ export const update = (model: Model, message: Message) =>
               onSome: take => {
                 const songsLoad = ensureSongsLoaded(model)
                 return {
-                  model: withDeck(
-                    songsLoad.model,
-                    Deck.Captured({ take, step: SaveStep.Choosing() }),
+                  model: modifyFields(
+                    withDeck(
+                      songsLoad.model,
+                      Deck.Captured({ take, step: SaveStep.Choosing() }),
+                    ),
+                    { maybePendingDiscardId: () => Option.none() },
                   ),
                   commands: songsLoad.commands,
                 }
@@ -669,7 +714,11 @@ export const update = (model: Model, message: Message) =>
           ),
 
     ClickedDismissNotice: () => ({
-      model: modifyFields(model, { maybeNotice: () => Option.none() }),
+      model: modifyFields(model, {
+        deck: () =>
+          model.deck._tag === 'MicBlocked' ? Deck.Ready() : model.deck,
+        maybeNotice: () => Option.none(),
+      }),
     }),
 
     FailedAcquireMicrophone: ({ reason }) => ({
@@ -725,6 +774,7 @@ export const update = (model: Model, message: Message) =>
         {
           level: () => 0,
           stashed: () => Array.append(model.stashed, take),
+          maybePendingDiscardId: () => Option.none(),
         },
       ),
       commands: [StashTake({ take })],
@@ -908,18 +958,46 @@ const statusWord = (deck: Deck): string =>
     Recording: () => '● Rec',
     Paused: () => 'Paused',
     Stopping: () => 'Saving',
-    Captured: () => 'Captured',
+    Captured: () => 'Not saved',
     MicBlocked: () => 'No mic',
   })
 
 const targetLine = (model: Model): string =>
-  model.deck._tag === 'Captured'
-    ? 'Not saved yet'
-    : Option.match(model.maybePresetSongId, {
-        onNone: () => '→ New idea',
-        onSome: songId =>
-          `→ ${Option.getOrElse(findSongTitle(model, songId), () => 'Song')}`,
-      })
+  Option.match(model.maybePresetSongId, {
+    onNone: () => '→ New idea',
+    onSome: songId =>
+      `→ ${Option.getOrElse(findSongTitle(model, songId), () => 'Song')}`,
+  })
+
+// NOTE: Once a take is captured, the display's corner is always its discard
+// key, whatever save step is showing below, so a take can be thrown away from
+// every path into the recorder.
+const displayCornerView = (model: Model, h: HtmlBuilder<Message>): Html =>
+  Deck.match(model.deck, {
+    Captured: ({ take, step }) =>
+      step._tag === 'Saving'
+        ? h.empty
+        : h.button(
+            [
+              h.Type('button'),
+              h.Class(
+                'shrink-0 rounded-md border border-signal/50 px-2 py-1 text-signal hover:bg-signal/15',
+              ),
+              h.AriaLabel('Discard this take'),
+              h.OnClick(Message.ClickedDiscard({ id: take.id })),
+            ],
+            ['✕ Discard'],
+          ),
+    Ready: () => targetLineView(model, h),
+    Arming: () => targetLineView(model, h),
+    Recording: () => targetLineView(model, h),
+    Paused: () => targetLineView(model, h),
+    Stopping: () => targetLineView(model, h),
+    MicBlocked: () => targetLineView(model, h),
+  })
+
+const targetLineView = (model: Model, h: HtmlBuilder<Message>): Html =>
+  h.span([h.Class('min-w-0 truncate text-lcd-dim')], [targetLine(model)])
 
 const hintLine = (model: Model): string =>
   Deck.match(model.deck, {
@@ -966,10 +1044,7 @@ const screenView = (
             [h.Class(isLive ? 'text-signal' : 'text-lcd-dim')],
             [statusWord(model.deck)],
           ),
-          h.span(
-            [h.Class('min-w-0 truncate text-lcd-dim')],
-            [targetLine(model)],
-          ),
+          displayCornerView(model, h),
         ],
       ),
       h.div(
@@ -1200,6 +1275,44 @@ const songPickerView = (
   )
 }
 
+const confirmDiscardView = (prompt: string, h: HtmlBuilder<Message>): Html =>
+  h.div(
+    [
+      h.Role('alertdialog'),
+      h.AriaLabel(prompt),
+      h.Class(
+        'flex flex-wrap items-center gap-3 rounded-lg border border-signal/40 bg-signal/10 px-3 py-2',
+      ),
+    ],
+    [
+      h.p([h.Class('flex-1 text-sm')], [prompt]),
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key min-h-0 py-1.5'),
+          h.OnClick(Message.ClickedKeepTake()),
+        ],
+        ['Keep'],
+      ),
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key key-signal min-h-0 py-1.5'),
+          h.OnClick(Message.ClickedConfirmDiscard()),
+        ],
+        ['Discard'],
+      ),
+    ],
+  )
+
+const DISCARD_FOR_GOOD = 'It is deleted from this device for good.'
+
+const capturedDiscardView = (h: HtmlBuilder<Message>): Html =>
+  h.div(
+    [h.Class('mt-auto pt-6 pb-[max(1rem,env(safe-area-inset-bottom))]')],
+    [confirmDiscardView(`Discard this take? ${DISCARD_FOR_GOOD}`, h)],
+  )
+
 const capturedView = (
   model: Model,
   step: SaveStep,
@@ -1234,14 +1347,6 @@ const capturedView = (
                 ['→ Add to song'],
               ),
             ],
-          ),
-          h.button(
-            [
-              h.Type('button'),
-              h.Class('label self-center py-2 hover:text-signal'),
-              h.OnClick(Message.ClickedDiscard()),
-            ],
-            ['Discard take'],
           ),
         ],
       )
@@ -1376,6 +1481,47 @@ const byCapturedAtDescending = Order.flip(
   Order.mapInput(Order.Number, (take: StashedTake) => take.capturedAt),
 )
 
+const stashedRowView = (
+  model: Model,
+  take: StashedTake,
+  h: HtmlBuilder<Message>,
+): Html => {
+  const takeName = `${defaultIdeaTitle(take.capturedAt)} · ${formatDuration(take.durationMs)}`
+  return h.keyed('li')(
+    take.id,
+    [h.Class('flex flex-col gap-2 py-2')],
+    [
+      h.div(
+        [h.Class('flex items-center gap-3')],
+        [
+          h.span([h.Class('min-w-0 flex-1 truncate text-sm')], [takeName]),
+          h.button(
+            [
+              h.Type('button'),
+              h.Class('key w-11 shrink-0 px-0 text-ink-soft hover:text-signal'),
+              h.AriaLabel(`Discard ${takeName}`),
+              h.OnClick(Message.ClickedDiscard({ id: take.id })),
+            ],
+            ['✕'],
+          ),
+          h.button(
+            [
+              h.Type('button'),
+              h.Class('key shrink-0'),
+              h.AriaLabel(`Save ${takeName}`),
+              h.OnClick(Message.ClickedRecoverStashed({ id: take.id })),
+            ],
+            ['Save'],
+          ),
+        ],
+      ),
+      isPendingDiscard(model, take.id)
+        ? confirmDiscardView(`Discard ${takeName}? ${DISCARD_FOR_GOOD}`, h)
+        : h.empty,
+    ],
+  )
+}
+
 const stashedView = (model: Model, h: HtmlBuilder<Message>): Html => {
   const isIdle = model.deck._tag === 'Ready' || model.deck._tag === 'MicBlocked'
   const unsaved = Array.sort(model.stashed, byCapturedAtDescending)
@@ -1391,28 +1537,7 @@ const stashedView = (model: Model, h: HtmlBuilder<Message>): Html => {
       ),
       h.ul(
         [h.Class('divide-y divide-alu-dark')],
-        Array.map(unsaved, take =>
-          h.keyed('li')(
-            take.id,
-            [h.Class('flex items-center justify-between gap-3 py-2')],
-            [
-              h.span(
-                [h.Class('text-sm')],
-                [
-                  `${defaultIdeaTitle(take.capturedAt)} · ${formatDuration(take.durationMs)}`,
-                ],
-              ),
-              h.button(
-                [
-                  h.Type('button'),
-                  h.Class('key'),
-                  h.OnClick(Message.ClickedRecoverStashed({ id: take.id })),
-                ],
-                ['Save'],
-              ),
-            ],
-          ),
-        ),
+        Array.map(unsaved, take => stashedRowView(model, take, h)),
       ),
     ],
   )
@@ -1441,11 +1566,7 @@ const noticeView = (model: Model, h: HtmlBuilder<Message>): Html => {
               [
                 h.Type('button'),
                 h.Class('label hover:text-signal'),
-                h.OnClick(
-                  model.deck._tag === 'MicBlocked'
-                    ? Message.ClickedDiscard()
-                    : Message.ClickedDismissNotice(),
-                ),
+                h.OnClick(Message.ClickedDismissNotice()),
               ],
               ['OK'],
             ),
@@ -1459,15 +1580,23 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html => {
   const isCaptured = model.deck._tag === 'Captured'
   // Shrink the display only while typing, so the field stays above the
   // keyboard; otherwise it keeps filling the space.
+  const isConfirmingDiscard =
+    model.deck._tag === 'Captured' &&
+    isPendingDiscard(model, model.deck.take.id)
   const isTyping =
-    model.deck._tag === 'Captured' && model.deck.step._tag === 'NamingSong'
+    model.deck._tag === 'Captured' &&
+    model.deck.step._tag === 'NamingSong' &&
+    !isConfirmingDiscard
   return h.div(
     [h.Class('mx-auto flex w-full max-w-xl flex-1 flex-col gap-3')],
     [
       noticeView(model, h),
       screenView(model, isTyping, h),
       Deck.match(model.deck, {
-        Captured: ({ step }) => capturedView(model, step, h),
+        Captured: ({ step }) =>
+          isConfirmingDiscard
+            ? capturedDiscardView(h)
+            : capturedView(model, step, h),
         Ready: () => stashedView(model, h),
         Arming: () => h.empty,
         Recording: () => h.empty,

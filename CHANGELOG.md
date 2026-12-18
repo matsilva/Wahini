@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Agent access: create a key under Setup → Agents and let an AI agent (Claude, Grok, ChatGPT, Cursor or your own bot) manage your songs, lyrics, takes, albums and releases. Ready-to-paste setup for each agent.
 - Your app now serves an MCP server at `/mcp`, its API description at `/api/openapi.json`, and a guide for AI models at `/llms.txt`.
 
+- Capture: throw away a take you don't want. After you stop recording, **✕ Discard** sits in the corner of the display whichever save step you're on, including when you record another take of a song. Unsaved takes in the list under the recorder each get a **✕** button too. Either way, you confirm before anything is deleted.
+
 ### Changed
 
 - The darker accent color and the record and accent button shading now follow the accent color, so changing one color recolors them all.
