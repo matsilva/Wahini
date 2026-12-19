@@ -23,7 +23,13 @@ import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, uploadTake, withApi } from './api'
 import { captureRouter } from './route'
-import { SongId, type SongWithTakes, formatDuration } from './shared/domain'
+import {
+  DEFAULT_COUNT_IN_SECONDS,
+  RecorderSettings,
+  SongId,
+  type SongWithTakes,
+  formatDuration,
+} from './shared/domain'
 import * as Stash from './stash'
 import { StashedTake } from './stash'
 import { asyncView } from './ui'
@@ -73,6 +79,7 @@ export type SaveStep = typeof SaveStep.Type
 export const Deck = defineTaggedUnion({
   Ready: {},
   Arming: {},
+  CountingIn: { remainingSeconds: Schema.Number },
   Recording: { accumulatedMs: Schema.Number, segmentStartedAt: Schema.Number },
   Paused: { accumulatedMs: Schema.Number },
   Stopping: { accumulatedMs: Schema.Number },
@@ -87,6 +94,7 @@ export const Model = Schema.Struct({
   deck: Deck,
   clockMs: Schema.Number,
   level: Schema.Number,
+  countInSeconds: Schema.Number,
   maybePresetSongId: Schema.Option(SongId),
   songs: SongChoicesData.schema,
   stashed: Schema.Array(StashedTake),
@@ -103,6 +111,7 @@ export const Message = defineMessageUnion({
   ClickedSaveToSong: { songId: SongId, title: Schema.String },
   ClickedPause: {},
   ClickedStop: {},
+  ClickedCancelCountIn: {},
   ClickedDiscard: { id: Schema.String },
   ClickedKeepTake: {},
   ClickedConfirmDiscard: {},
@@ -124,6 +133,7 @@ export const Message = defineMessageUnion({
   CompletedStopRecording: { take: StashedTake },
   FailedStopRecording: { reason: Schema.String },
   Ticked: { nowMs: Schema.Number, level: Schema.Number },
+  TickedCountIn: {},
   CompletedStashTake: {},
   FailedStashTake: { reason: Schema.String },
   SucceededLoadStash: { takes: Schema.Array(StashedTake) },
@@ -133,6 +143,8 @@ export const Message = defineMessageUnion({
   FailedLoadSongs: { reason: Schema.String },
   SucceededUploadTake: { songId: SongId, stashId: Schema.String },
   FailedUploadTake: { reason: Schema.String },
+  SucceededLoadRecorderSettings: { settings: RecorderSettings },
+  FailedLoadRecorderSettings: {},
 })
 export type Message = typeof Message.Type
 
@@ -147,6 +159,7 @@ export const initModel = (): Model => ({
   deck: Deck.Ready(),
   clockMs: 0,
   level: 0,
+  countInSeconds: DEFAULT_COUNT_IN_SECONDS,
   maybePresetSongId: Option.none(),
   songs: SongChoicesData.Idle(),
   stashed: [],
@@ -390,6 +403,17 @@ export const UploadCapturedTake = Command.define('UploadCapturedTake', {
     ),
 })
 
+export const LoadRecorderSettings = Command.define('LoadRecorderSettings', {
+  messages: [
+    Message.SucceededLoadRecorderSettings,
+    Message.FailedLoadRecorderSettings,
+  ],
+  execute: withApi(client => client.studio.recorderSettings()).pipe(
+    Effect.map(settings => Message.SucceededLoadRecorderSettings({ settings })),
+    Effect.orElseSucceed(() => Message.FailedLoadRecorderSettings()),
+  ),
+})
+
 // UPDATE
 
 export type UpdateReturn = Update.ReturnWithOutMessage<
@@ -407,6 +431,7 @@ const withStep = (model: Model, step: SaveStep): Model =>
     Captured: ({ take }) => withDeck(model, Deck.Captured({ take, step })),
     Ready: () => model,
     Arming: () => model,
+    CountingIn: () => model,
     Recording: () => model,
     Paused: () => model,
     Stopping: () => model,
@@ -422,6 +447,7 @@ const elapsedMs = (model: Model): number =>
     Captured: ({ take }) => take.durationMs,
     Ready: () => 0,
     Arming: () => 0,
+    CountingIn: () => 0,
     MicBlocked: () => 0,
   })
 
@@ -459,6 +485,7 @@ const canDiscard = (model: Model, id: string): boolean =>
     Ready: () => Array.some(model.stashed, take => take.id === id),
     MicBlocked: () => Array.some(model.stashed, take => take.id === id),
     Arming: () => false,
+    CountingIn: () => false,
     Recording: () => false,
     Paused: () => false,
     Stopping: () => false,
@@ -504,14 +531,40 @@ const defaultIdeaTitle = (capturedAt: number): string =>
 
 // NOTE: The root owns the microphone's lifecycle callbacks and informs the
 // deck through these, rather than constructing deck Messages itself.
-export const informMicrophoneAcquired = (model: Model): UpdateReturn =>
-  model.deck._tag === 'Arming'
-    ? { model, commands: [StartRecording()] }
-    : { model }
+export const informMicrophoneAcquired = (model: Model): UpdateReturn => {
+  if (model.deck._tag !== 'Arming') {
+    return { model }
+  }
+  return model.countInSeconds > 0
+    ? {
+        model: withDeck(
+          model,
+          Deck.CountingIn({ remainingSeconds: model.countInSeconds }),
+        ),
+      }
+    : { model, commands: [StartRecording()] }
+}
 
 export const informMicrophoneReleased = (model: Model): UpdateReturn => ({
   model: modifyFields(model, { level: () => 0 }),
 })
+
+export const informArtistSignedIn = (model: Model): UpdateReturn => ({
+  model,
+  commands: [LoadRecorderSettings()],
+})
+
+export const informRecorderSettingsSaved = (
+  model: Model,
+  settings: RecorderSettings,
+): UpdateReturn => ({
+  model: modifyFields(model, {
+    countInSeconds: () => settings.countInSeconds,
+  }),
+})
+
+const isStarting = (model: Model): boolean =>
+  model.deck._tag === 'Arming' || model.deck._tag === 'CountingIn'
 
 export const informMicrophoneFailed = (
   model: Model,
@@ -533,6 +586,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
         Paused: () => ({ model, commands: [ResumeRecording()] }),
         Recording: () => ({ model, commands: [PauseRecording()] }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Stopping: () => ({ model }),
         Captured: () => ({ model }),
       }),
@@ -561,6 +615,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
               ),
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
@@ -573,6 +628,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
         Paused: () => ({ model, commands: [ResumeRecording()] }),
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Stopping: () => ({ model }),
         Captured: () => ({ model }),
         MicBlocked: () => ({ model }),
@@ -587,6 +643,26 @@ export const update = (model: Model, message: Message): UpdateReturn =>
         model: withDeck(model, Deck.Stopping({ accumulatedMs })),
         commands: [StopRecording({ durationMs: accumulatedMs })],
       }
+    },
+
+    ClickedCancelCountIn: () =>
+      model.deck._tag === 'CountingIn'
+        ? {
+            model: modifyFields(withDeck(model, Deck.Ready()), {
+              level: () => 0,
+            }),
+          }
+        : { model },
+
+    TickedCountIn: () => {
+      if (model.deck._tag !== 'CountingIn' || model.deck.remainingSeconds < 1) {
+        return { model }
+      }
+      const remainingSeconds = model.deck.remainingSeconds - 1
+      const counted = withDeck(model, Deck.CountingIn({ remainingSeconds }))
+      return remainingSeconds === 0
+        ? { model: counted, commands: [StartRecording()] }
+        : { model: counted }
     },
 
     ClickedDiscard: ({ id }) =>
@@ -636,6 +712,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
         }),
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
@@ -662,6 +739,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
             : { model },
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
@@ -699,6 +777,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
             : { model },
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
@@ -717,6 +796,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
             : { model },
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
@@ -754,19 +834,25 @@ export const update = (model: Model, message: Message): UpdateReturn =>
       }),
     }),
 
-    FailedAcquireMicrophone: ({ reason }) => ({
-      model: withDeck(model, Deck.MicBlocked({ reason })),
-    }),
+    // NOTE: A count-in cancelled while the recorder was starting leaves the
+    // deck Ready; the late result must not block or start it again.
+    FailedAcquireMicrophone: ({ reason }) =>
+      isStarting(model)
+        ? { model: withDeck(model, Deck.MicBlocked({ reason })) }
+        : { model },
 
-    CompletedStartRecording: ({ atMs }) => ({
-      model: modifyFields(
-        withDeck(
-          model,
-          Deck.Recording({ accumulatedMs: 0, segmentStartedAt: atMs }),
-        ),
-        { clockMs: () => atMs },
-      ),
-    }),
+    CompletedStartRecording: ({ atMs }) =>
+      isStarting(model)
+        ? {
+            model: modifyFields(
+              withDeck(
+                model,
+                Deck.Recording({ accumulatedMs: 0, segmentStartedAt: atMs }),
+              ),
+              { clockMs: () => atMs },
+            ),
+          }
+        : { model },
 
     CompletedPauseRecording: ({ atMs }) =>
       model.deck._tag === 'Recording'
@@ -842,6 +928,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
                 : Array.append(takes, take),
             Ready: () => takes,
             Arming: () => takes,
+            CountingIn: () => takes,
             Recording: () => takes,
             Paused: () => takes,
             Stopping: () => takes,
@@ -865,6 +952,7 @@ export const update = (model: Model, message: Message): UpdateReturn =>
             : { model: nextModel },
         Ready: () => ({ model: nextModel }),
         Arming: () => ({ model: nextModel }),
+        CountingIn: () => ({ model: nextModel }),
         Recording: () => ({ model: nextModel }),
         Paused: () => ({ model: nextModel }),
         Stopping: () => ({ model: nextModel }),
@@ -904,17 +992,24 @@ export const update = (model: Model, message: Message): UpdateReturn =>
             : { model },
         Ready: () => ({ model }),
         Arming: () => ({ model }),
+        CountingIn: () => ({ model }),
         Recording: () => ({ model }),
         Paused: () => ({ model }),
         Stopping: () => ({ model }),
         MicBlocked: () => ({ model }),
       }),
+
+    SucceededLoadRecorderSettings: ({ settings }) =>
+      informRecorderSettingsSaved(model, settings),
+
+    FailedLoadRecorderSettings: () => ({ model }),
   })
 
 // MANAGED RESOURCE
 
 export const needsMicrophone = (model: Model): boolean =>
   model.deck._tag === 'Arming' ||
+  model.deck._tag === 'CountingIn' ||
   model.deck._tag === 'Recording' ||
   model.deck._tag === 'Paused' ||
   model.deck._tag === 'Stopping'
@@ -937,6 +1032,21 @@ const readLevel = (mic: MicRecorder): number => {
   )
   return Math.min(1, peak / 128)
 }
+
+const COUNT_IN_BEAT = Duration.seconds(1)
+
+export const isCountingIn = (model: Model): boolean =>
+  model.deck._tag === 'CountingIn'
+
+// NOTE: The level meter runs through the count-in too, so the artist can see
+// the microphone hears them before the take starts.
+export const isMetering = (model: Model): boolean =>
+  model.deck._tag === 'Recording' || model.deck._tag === 'CountingIn'
+
+export const streamCountInBeats = Stream.tick(COUNT_IN_BEAT).pipe(
+  Stream.drop(1),
+  Stream.map(() => Message.TickedCountIn()),
+)
 
 export const streamTicks = Stream.tick(TICK_INTERVAL).pipe(
   Stream.mapEffect(() =>
@@ -988,6 +1098,7 @@ const statusWord = (deck: Deck): string =>
   Deck.match(deck, {
     Ready: () => 'Ready',
     Arming: () => 'Arming',
+    CountingIn: () => 'Count-in',
     Recording: () => '● Rec',
     Paused: () => 'Paused',
     Stopping: () => 'Saving',
@@ -1023,6 +1134,7 @@ const displayCornerView = (model: Model, h: HtmlBuilder<Message>): Html =>
           ),
     Ready: () => targetLineView(model, h),
     Arming: () => targetLineView(model, h),
+    CountingIn: () => targetLineView(model, h),
     Recording: () => targetLineView(model, h),
     Paused: () => targetLineView(model, h),
     Stopping: () => targetLineView(model, h),
@@ -1036,6 +1148,7 @@ const hintLine = (model: Model): string =>
   Deck.match(model.deck, {
     Ready: () => 'Tap to record',
     Arming: () => 'Opening the microphone…',
+    CountingIn: () => 'Get ready · tap ✕ to cancel',
     Recording: () => 'Tap ■ to finish',
     Paused: () => 'Tap ● to keep recording',
     Stopping: () => 'Finishing the take…',
@@ -1051,12 +1164,18 @@ const hintLine = (model: Model): string =>
     MicBlocked: () => 'Allow the microphone, then tap record',
   })
 
+const displayTime = (model: Model): string =>
+  model.deck._tag === 'CountingIn'
+    ? `${model.deck.remainingSeconds}`
+    : formatDuration(elapsedMs(model))
+
 const screenView = (
   model: Model,
   isCompact: boolean,
   h: HtmlBuilder<Message>,
 ): Html => {
   const isLive = model.deck._tag === 'Recording'
+  const isCounting = isCountingIn(model)
   const unsavedCount = model.stashed.length
   return h.section(
     [
@@ -1074,7 +1193,7 @@ const screenView = (
         ],
         [
           h.span(
-            [h.Class(isLive ? 'text-signal' : 'text-lcd-dim')],
+            [h.Class(isLive || isCounting ? 'text-signal' : 'text-lcd-dim')],
             [statusWord(model.deck)],
           ),
           displayCornerView(model, h),
@@ -1090,11 +1209,11 @@ const screenView = (
           h.p(
             [
               h.Class(
-                `font-light tabular-nums tracking-tight text-lcd-ink ${isCompact ? 'text-5xl' : 'text-7xl sm:text-8xl'}`,
+                `font-light tabular-nums tracking-tight ${isCounting ? 'text-signal' : 'text-lcd-ink'} ${isCompact ? 'text-5xl' : 'text-7xl sm:text-8xl'}`,
               ),
               h.AriaLive('polite'),
             ],
-            [formatDuration(elapsedMs(model))],
+            [displayTime(model)],
           ),
           isCompact
             ? h.empty
@@ -1108,7 +1227,7 @@ const screenView = (
               ),
         ],
       ),
-      isCompact ? h.empty : levelMeterView(model.level, isLive, h),
+      isCompact ? h.empty : levelMeterView(model.level, isMetering(model), h),
       unsavedCount > 0 && model.deck._tag === 'Ready'
         ? h.p(
             [h.Class('text-[11px] uppercase tracking-[0.2em] text-signal')],
@@ -1144,6 +1263,7 @@ const controlsView = (model: Model, h: HtmlBuilder<Message>): Html => {
   const centerLabel = Deck.match(model.deck, {
     Ready: () => 'Record',
     Arming: () => 'Arming microphone',
+    CountingIn: () => 'Cancel count-in',
     Recording: () => 'Stop and keep this take',
     Paused: () => 'Stop and keep this take',
     Stopping: () => 'Saving',
@@ -1197,16 +1317,28 @@ const controlsView = (model: Model, h: HtmlBuilder<Message>): Html => {
             model.deck._tag === 'Arming' || model.deck._tag === 'Stopping',
           ),
           h.OnClick(
-            isRolling ? Message.ClickedStop() : Message.ClickedRecord(),
+            isRolling
+              ? Message.ClickedStop()
+              : model.deck._tag === 'CountingIn'
+                ? Message.ClickedCancelCountIn()
+                : Message.ClickedRecord(),
           ),
         ],
         [
-          isRolling
-            ? h.span([
-                h.Class('size-9 rounded-md bg-white/95'),
-                h.AriaHidden(true),
-              ])
-            : h.empty,
+          model.deck._tag === 'CountingIn'
+            ? h.span(
+                [
+                  h.Class('text-3xl leading-none text-white'),
+                  h.AriaHidden(true),
+                ],
+                ['✕'],
+              )
+            : isRolling
+              ? h.span([
+                  h.Class('size-9 rounded-md bg-white/95'),
+                  h.AriaHidden(true),
+                ])
+              : h.empty,
         ],
       ),
       h.div([h.Class('justify-self-end')], [h.span([h.Class('size-16')])]),
@@ -1632,6 +1764,7 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html => {
             : capturedView(model, step, h),
         Ready: () => stashedView(model, h),
         Arming: () => h.empty,
+        CountingIn: () => h.empty,
         Recording: () => h.empty,
         Paused: () => h.empty,
         Stopping: () => h.empty,
@@ -1861,6 +1994,20 @@ export const songStripView = Submodel.defineView<
       ),
     Arming: () =>
       stripRow([stripDisplay('Arming', 'Opening mic…', false, h)], h),
+    CountingIn: ({ remainingSeconds }) =>
+      stripRow(
+        [
+          stripDisplay('Count-in', `${remainingSeconds}`, true, h),
+          stripKey(
+            'Cancel count-in',
+            '✕ Cancel',
+            '',
+            Message.ClickedCancelCountIn(),
+            h,
+          ),
+        ],
+        h,
+      ),
     Recording: () =>
       stripRow(
         [

@@ -13,9 +13,11 @@ import {
 import {
   type AlbumId,
   type Catalog,
+  MAX_COUNT_IN_SECONDS,
   type Profile,
   PublicTrack,
   type PublicTrack as PublicTrackType,
+  type RecorderSettings,
   type Song,
   type SongDetail,
   type SongId,
@@ -307,6 +309,26 @@ export const updateProfile = (next: Profile) =>
       name,
       tagline: String.trim(next.tagline),
     })
+  })
+
+// RECORDER
+
+export const recorderSettings = Store.use(store => store.recorderSettings)
+
+export const updateRecorderSettings = (next: RecorderSettings) =>
+  Effect.gen(function* () {
+    const store = yield* Store
+    const { countInSeconds } = next
+    if (
+      !Number.isInteger(countInSeconds) ||
+      countInSeconds < 0 ||
+      countInSeconds > MAX_COUNT_IN_SECONDS
+    ) {
+      return yield* new Invalid({
+        message: `The count-in is a whole number of seconds from 0 to ${MAX_COUNT_IN_SECONDS}.`,
+      })
+    }
+    return yield* store.saveRecorderSettings({ countInSeconds })
   })
 
 // FANS

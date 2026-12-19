@@ -30,7 +30,9 @@ import {
   Fan,
   LyricVersion,
   LyricVersionId,
+  MAX_COUNT_IN_SECONDS,
   Profile,
+  RecorderSettings,
   ReleaseStatus,
   Song,
   SongId,
@@ -513,6 +515,31 @@ const UpdateProfile = artistTool(
   EDIT,
 )
 
+const GetRecorderSettings = artistTool(
+  'get_recorder_settings',
+  {
+    description:
+      'The recorder settings in the app. countInSeconds is the silent countdown between pressing record and the take starting; 0 means recording starts at once.',
+    parameters: Tool.EmptyParams,
+    success: RecorderSettings,
+  },
+  READ,
+)
+
+const UpdateRecorderSettings = artistTool(
+  'update_recorder_settings',
+  {
+    description: `Change the recorder settings in the app. countInSeconds is a whole number from 0 (no count-in) to ${MAX_COUNT_IN_SECONDS}.`,
+    parameters: Schema.Struct({
+      countInSeconds: Schema.Number.annotate({
+        description: `Seconds of silent countdown before a take starts recording, 0 to ${MAX_COUNT_IN_SECONDS}.`,
+      }),
+    }),
+    success: RecorderSettings,
+  },
+  EDIT,
+)
+
 const ListFans = artistTool(
   'list_fans',
   {
@@ -554,6 +581,8 @@ export const ArtistTools = Toolkit.make(
   RenameAlbum,
   GetProfile,
   UpdateProfile,
+  GetRecorderSettings,
+  UpdateRecorderSettings,
   ListFans,
   GetPublicCatalog,
 )
@@ -956,6 +985,11 @@ const ArtistToolHandlers = ArtistTools.toLayer({
       }),
     ),
 
+  get_recorder_settings: () => asTool(Studio.recorderSettings),
+
+  update_recorder_settings: ({ countInSeconds }) =>
+    asTool(Studio.updateRecorderSettings({ countInSeconds })),
+
   list_fans: () => asTool(Effect.map(Studio.listFans, fans => ({ fans }))),
 
   get_public_catalog: () => asTool(Studio.catalog),
@@ -973,6 +1007,7 @@ Vocabulary:
 - Release status: Private (only the artist sees it), Shadow (shown publicly greyed out as "coming soon", not playable), Released (the public can play its primary take). get_public_catalog shows exactly what the public sees.
 - Profile: the artist or band name and a one-line tagline on the public page.
 - Fans: people who signed up on the public page; their contact details are private.
+- Recorder settings: the count-in, a silent countdown in seconds before the app's recorder starts a take (default 3, 0 turns it off).
 
 Tips: find ids with list_songs (filter by title with "query") and list_albums. get_song shows a song's takes and lyrics. To hear or hand off a take's audio, get_take_audio_link returns a temporary URL. Add audio with add_take_from_url (files up to 95 MB) or add_take_from_base64 (short clips up to 10 MB). Timestamps are Unix epoch milliseconds. Errors come back as tool errors with a message saying what to fix.`
 
@@ -1045,6 +1080,8 @@ export const studioToolCoverage: Record<
   createAlbum: ['create_album'],
   renameAlbum: ['rename_album'],
   updateProfile: ['update_profile', 'get_profile'],
+  recorderSettings: ['get_recorder_settings'],
+  updateRecorderSettings: ['update_recorder_settings'],
   fans: ['list_fans'],
 }
 

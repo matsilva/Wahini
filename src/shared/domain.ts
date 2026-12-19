@@ -113,6 +113,18 @@ export const Profile = Schema.Struct({
 })
 export type Profile = typeof Profile.Type
 
+// RECORDER
+// NOTE: The count-in is a silent countdown between pressing record and the
+// take starting, so the artist has time to pick up an instrument.
+
+export const DEFAULT_COUNT_IN_SECONDS = 3
+export const MAX_COUNT_IN_SECONDS = 10
+
+export const RecorderSettings = Schema.Struct({
+  countInSeconds: Schema.Number,
+})
+export type RecorderSettings = typeof RecorderSettings.Type
+
 // PUBLIC CATALOG
 
 export const PublicTrack = defineTaggedUnion({

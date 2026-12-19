@@ -246,16 +246,21 @@ const enterRoute = (model: Model, route: AppRoute): UpdateReturn => {
   })
 }
 
-const signedIn = (model: Model, viewer: Viewer): UpdateReturn => {
+const knowViewer = (model: Model, viewer: Viewer): UpdateReturn => {
   const known = modifyFields(model, {
     session: () => Session.Known({ viewer }),
   })
-  const entered = enterRoute(known, AppRoute.Home())
-  return {
-    model: entered.model,
-    commands: [...(entered.commands ?? []), Redirect({ url: homeRouter() })],
-  }
+  return viewer._tag === 'Artist'
+    ? informDeck(known, Deck.informArtistSignedIn)
+    : { model: known }
 }
+
+const signedIn = (model: Model, viewer: Viewer): UpdateReturn =>
+  Update.combine(model, [
+    stepModel => knowViewer(stepModel, viewer),
+    stepModel => enterRoute(stepModel, AppRoute.Home()),
+    stepModel => redirectTo(stepModel, homeRouter()),
+  ])
 
 // INIT
 
@@ -428,6 +433,14 @@ const foldSettings = Update.foldChild({
   write: (model, nextPage) =>
     withPage(model, Page.Settings({ page: nextPage })),
   toParentMessage: message => Message.GotSettingsMessage({ message }),
+  foldOutMessage: Settings.OutMessage.match<Step>({
+    SavedRecorderSettings:
+      ({ settings }) =>
+      model =>
+        informDeck(model, deck =>
+          Deck.informRecorderSettingsSaved(deck, settings),
+        ),
+  }),
 })
 
 export const update = (model: Model, message: Message) =>
@@ -446,10 +459,10 @@ export const update = (model: Model, message: Message) =>
     ClickedSignOut: () => ({ model, commands: [SignOut()] }),
 
     SucceededLoadSession: ({ viewer }) =>
-      enterRoute(
-        modifyFields(model, { session: () => Session.Known({ viewer }) }),
-        model.route,
-      ),
+      Update.combine(model, [
+        stepModel => knowViewer(stepModel, viewer),
+        stepModel => enterRoute(stepModel, stepModel.route),
+      ]),
 
     FailedLoadSession: () =>
       enterRoute(
@@ -545,15 +558,28 @@ export const subscriptions = Subscription.make<Model, Message, Services>()(
       },
     ),
     deckTicks: entry(
-      { isRecording: Schema.Boolean },
+      { isMetering: Schema.Boolean },
       {
         modelToDependencies: model => ({
-          isRecording: model.deck.deck._tag === 'Recording',
+          isMetering: Deck.isMetering(model.deck),
         }),
-        dependenciesToStream: ({ isRecording }) =>
+        dependenciesToStream: ({ isMetering }) =>
           Stream.when(
             Deck.streamTicks,
-            Effect.sync(() => isRecording),
+            Effect.sync(() => isMetering),
+          ).pipe(Stream.map(message => Message.GotDeckMessage({ message }))),
+      },
+    ),
+    countInBeats: entry(
+      { isCountingIn: Schema.Boolean },
+      {
+        modelToDependencies: model => ({
+          isCountingIn: Deck.isCountingIn(model.deck),
+        }),
+        dependenciesToStream: ({ isCountingIn }) =>
+          Stream.when(
+            Deck.streamCountInBeats,
+            Effect.sync(() => isCountingIn),
           ).pipe(Stream.map(message => Message.GotDeckMessage({ message }))),
       },
     ),
@@ -582,7 +608,19 @@ const navLink = (
 const recordingBadge = (model: Model, h: HtmlBuilder<Message>): Html => {
   const isRolling =
     model.deck.deck._tag === 'Recording' || model.deck.deck._tag === 'Paused'
-  if (!isRolling || model.page._tag === 'Deck') {
+  if (model.page._tag === 'Deck') {
+    return h.empty
+  }
+  if (model.deck.deck._tag === 'CountingIn') {
+    return h.a(
+      [
+        h.Href(captureRouter({ maybeSongId: model.deck.maybePresetSongId })),
+        h.Class('chip border-signal text-signal'),
+      ],
+      [`Count-in ${model.deck.deck.remainingSeconds}`],
+    )
+  }
+  if (!isRolling) {
     return h.empty
   }
   const elapsed =

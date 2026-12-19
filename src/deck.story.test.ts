@@ -18,10 +18,12 @@ import {
   OutMessage,
   PauseRecording,
   ResumeRecording,
+  StartRecording,
   StashTake,
   StopRecording,
   UploadCapturedTake,
   informMicrophoneAcquired,
+  informRecorderSettingsSaved,
   initModel,
   update,
 } from './deck'
@@ -43,14 +45,100 @@ const recordingModel = modifyFields(initModel(), {
 const songId = SongId.make('song-1')
 
 describe('deck', () => {
-  test('pressing record arms the microphone, then starts once it is acquired', () => {
-    const armed = update(initModel(), Message.ClickedRecord())
+  test('with the count-in off, recording starts once the microphone is acquired', () => {
+    const noCountIn = informRecorderSettingsSaved(initModel(), {
+      countInSeconds: 0,
+    }).model
+    const armed = update(noCountIn, Message.ClickedRecord())
     expect(armed.model.deck._tag).toBe('Arming')
     expect(armed.commands ?? []).toHaveLength(0)
 
     const started = informMicrophoneAcquired(armed.model)
     expect(Array.from(started.commands ?? [], command => command.name)).toEqual(
       ['StartRecording'],
+    )
+  })
+
+  test('the count-in defaults to 3 seconds and counts down before recording starts', () => {
+    const armed = update(initModel(), Message.ClickedRecord())
+    const counting = informMicrophoneAcquired(armed.model)
+    expect(counting.model.deck).toEqual(
+      Deck.CountingIn({ remainingSeconds: 3 }),
+    )
+    expect(counting.commands ?? []).toHaveLength(0)
+
+    story(
+      update,
+      given(counting.model),
+      message(Message.TickedCountIn()),
+      message(Message.TickedCountIn()),
+      model(atOne => {
+        expect(atOne.deck).toEqual(Deck.CountingIn({ remainingSeconds: 1 }))
+      }),
+      Command.expectNone(),
+      message(Message.TickedCountIn()),
+      Command.expectExact(StartRecording),
+      Command.resolve(
+        StartRecording,
+        Message.CompletedStartRecording({ atMs: 5_000 }),
+      ),
+      message(Message.TickedCountIn()),
+      Command.expectNone(),
+      model(recording => {
+        expect(recording.deck).toEqual(
+          Deck.Recording({ accumulatedMs: 0, segmentStartedAt: 5_000 }),
+        )
+      }),
+    )
+  })
+
+  test('a beat that lands while the recorder is starting does not start it twice', () => {
+    const starting = update(
+      modifyFields(initModel(), {
+        deck: () => Deck.CountingIn({ remainingSeconds: 0 }),
+      }),
+      Message.TickedCountIn(),
+    )
+    expect(starting.commands ?? []).toHaveLength(0)
+  })
+
+  test('the count-in follows the saved setting', () => {
+    const armed = update(
+      informRecorderSettingsSaved(initModel(), { countInSeconds: 5 }).model,
+      Message.ClickedRecord(),
+    )
+    expect(informMicrophoneAcquired(armed.model).model.deck).toEqual(
+      Deck.CountingIn({ remainingSeconds: 5 }),
+    )
+  })
+
+  test('cancelling the count-in returns to ready and ignores a late start', () => {
+    story(
+      update,
+      given(
+        modifyFields(initModel(), {
+          deck: () => Deck.CountingIn({ remainingSeconds: 2 }),
+        }),
+      ),
+      message(Message.ClickedRecord()),
+      model(stillCounting => {
+        expect(stillCounting.deck._tag).toBe('CountingIn')
+      }),
+      message(Message.ClickedCancelCountIn()),
+      model(ready => {
+        expect(ready.deck._tag).toBe('Ready')
+      }),
+      message(Message.TickedCountIn()),
+      message(Message.CompletedStartRecording({ atMs: 9_000 })),
+      message(
+        Message.FailedAcquireMicrophone({
+          reason: 'Recording could not start.',
+        }),
+      ),
+      model(ready => {
+        expect(ready.deck._tag).toBe('Ready')
+      }),
+      Command.expectNone(),
     )
   })
 

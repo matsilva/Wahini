@@ -8,7 +8,12 @@ import { modifyFields } from 'foldkit/struct'
 import { describeFailure, withApi } from '../api'
 import { appVersion, changelogUrl } from '../appVersion'
 import { streamRouter } from '../route'
-import { Fan, Profile } from '../shared/domain'
+import {
+  Fan,
+  MAX_COUNT_IN_SECONDS,
+  Profile,
+  RecorderSettings,
+} from '../shared/domain'
 import { asyncView, formatDate } from '../ui'
 import * as AgentAccess from './agentAccess'
 
@@ -24,14 +29,36 @@ export const ProfileForm = defineTaggedUnion({
 })
 export type ProfileForm = typeof ProfileForm.Type
 
-export const Section = Schema.Literals(['Profile', 'Fans', 'Agents'])
+export const RecorderForm = defineTaggedUnion({
+  Loading: {},
+  Editing: {
+    countInSeconds: Schema.Number,
+    maybeNotice: Schema.Option(Schema.String),
+  },
+  Saving: {
+    countInSeconds: Schema.Number,
+    previousCountInSeconds: Schema.Number,
+  },
+  Failed: { reason: Schema.String },
+})
+export type RecorderForm = typeof RecorderForm.Type
+
+export const Section = Schema.Literals(['Profile', 'Capture', 'Fans', 'Agents'])
 export type Section = typeof Section.Type
+
+const sections: ReadonlyArray<Section> = [
+  'Profile',
+  'Capture',
+  'Fans',
+  'Agents',
+]
 
 export const Model = Schema.Struct({
   section: Section,
   savedProfile: Schema.Option(Profile),
   profile: ProfileForm,
   maybeSavedNotice: Schema.Option(Schema.String),
+  recorder: RecorderForm,
   fans: FansData.schema,
   agentAccess: AgentAccess.Model,
 })
@@ -48,11 +75,21 @@ export const Message = defineMessageUnion({
   FailedLoadProfile: { reason: Schema.String },
   SucceededSaveProfile: { profile: Profile },
   FailedSaveProfile: { reason: Schema.String },
+  SelectedCountIn: { seconds: Schema.Number },
+  SucceededLoadRecorderSettings: { settings: RecorderSettings },
+  FailedLoadRecorderSettings: { reason: Schema.String },
+  SucceededSaveRecorderSettings: { settings: RecorderSettings },
+  FailedSaveRecorderSettings: { reason: Schema.String },
   SucceededLoadFans: { fans: Schema.Array(Fan) },
   FailedLoadFans: { reason: Schema.String },
   GotAgentAccessMessage: { message: AgentAccess.Message },
 })
 export type Message = typeof Message.Type
+
+export const OutMessage = defineMessageUnion({
+  SavedRecorderSettings: { settings: RecorderSettings },
+})
+export type OutMessage = typeof OutMessage.Type
 
 // COMMAND
 
@@ -84,6 +121,44 @@ const SaveProfile = Command.define('SaveProfile', {
     ),
 })
 
+const LoadRecorderSettings = Command.define('LoadRecorderSettings', {
+  messages: [
+    Message.SucceededLoadRecorderSettings,
+    Message.FailedLoadRecorderSettings,
+  ],
+  execute: withApi(client => client.studio.recorderSettings()).pipe(
+    Effect.map(settings => Message.SucceededLoadRecorderSettings({ settings })),
+    Effect.catch(error =>
+      Effect.succeed(
+        Message.FailedLoadRecorderSettings({ reason: describeFailure(error) }),
+      ),
+    ),
+  ),
+})
+
+export const SaveRecorderSettings = Command.define('SaveRecorderSettings', {
+  args: { settings: RecorderSettings },
+  messages: [
+    Message.SucceededSaveRecorderSettings,
+    Message.FailedSaveRecorderSettings,
+  ],
+  execute: ({ settings }) =>
+    withApi(client =>
+      client.studio.updateRecorderSettings({ payload: settings }),
+    ).pipe(
+      Effect.map(saved =>
+        Message.SucceededSaveRecorderSettings({ settings: saved }),
+      ),
+      Effect.catch(error =>
+        Effect.succeed(
+          Message.FailedSaveRecorderSettings({
+            reason: describeFailure(error),
+          }),
+        ),
+      ),
+    ),
+})
+
 const LoadFans = Command.define('LoadFans', {
   messages: [Message.SucceededLoadFans, Message.FailedLoadFans],
   execute: withApi(client => client.studio.fans()).pipe(
@@ -109,11 +184,13 @@ export const init = (): Update.Return<Model, Message> => {
       savedProfile: Option.none(),
       profile: ProfileForm.Loading(),
       maybeSavedNotice: Option.none(),
+      recorder: RecorderForm.Loading(),
       fans: FansData.Loading(),
       agentAccess: agentAccessInit.model,
     },
     commands: [
       LoadProfile(),
+      LoadRecorderSettings(),
       LoadFans(),
       ...Command.mapMessages(
         agentAccessInit.commands ?? [],
@@ -125,7 +202,11 @@ export const init = (): Update.Return<Model, Message> => {
 
 // UPDATE
 
-export type UpdateReturn = Update.Return<Model, Message>
+export type UpdateReturn = Update.ReturnWithOutMessage<
+  Model,
+  Message,
+  OutMessage
+>
 
 const editing = (
   model: Model,
@@ -212,6 +293,73 @@ export const update = (model: Model, message: Message) =>
           model: modifyFields(model, {
             profile: () => ProfileForm.Editing({ name, tagline }),
             maybeSavedNotice: () => Option.some(reason),
+          }),
+        }),
+        Editing: () => ({ model }),
+        Loading: () => ({ model }),
+        Failed: () => ({ model }),
+      }),
+    SelectedCountIn: ({ seconds }) =>
+      RecorderForm.match<UpdateReturn>(model.recorder, {
+        Editing: ({ countInSeconds }) => {
+          const nextSeconds = Math.min(
+            MAX_COUNT_IN_SECONDS,
+            Math.max(0, Math.round(seconds)),
+          )
+          return nextSeconds === countInSeconds
+            ? { model }
+            : {
+                model: modifyFields(model, {
+                  recorder: () =>
+                    RecorderForm.Saving({
+                      countInSeconds: nextSeconds,
+                      previousCountInSeconds: countInSeconds,
+                    }),
+                }),
+                commands: [
+                  SaveRecorderSettings({
+                    settings: { countInSeconds: nextSeconds },
+                  }),
+                ],
+              }
+        },
+        Saving: () => ({ model }),
+        Loading: () => ({ model }),
+        Failed: () => ({ model }),
+      }),
+    SucceededLoadRecorderSettings: ({ settings }) => ({
+      model: modifyFields(model, {
+        recorder: () =>
+          RecorderForm.Editing({
+            countInSeconds: settings.countInSeconds,
+            maybeNotice: Option.none(),
+          }),
+      }),
+    }),
+    FailedLoadRecorderSettings: ({ reason }) => ({
+      model: modifyFields(model, {
+        recorder: () => RecorderForm.Failed({ reason }),
+      }),
+    }),
+    SucceededSaveRecorderSettings: ({ settings }) => ({
+      model: modifyFields(model, {
+        recorder: () =>
+          RecorderForm.Editing({
+            countInSeconds: settings.countInSeconds,
+            maybeNotice: Option.some('Saved'),
+          }),
+      }),
+      outMessage: OutMessage.SavedRecorderSettings({ settings }),
+    }),
+    FailedSaveRecorderSettings: ({ reason }) =>
+      RecorderForm.match<UpdateReturn>(model.recorder, {
+        Saving: ({ previousCountInSeconds }) => ({
+          model: modifyFields(model, {
+            recorder: () =>
+              RecorderForm.Editing({
+                countInSeconds: previousCountInSeconds,
+                maybeNotice: Option.some(reason),
+              }),
           }),
         }),
         Editing: () => ({ model }),
@@ -309,6 +457,105 @@ const profileFormView = (
     ],
   )
 }
+
+const countInLabel = (seconds: number): string =>
+  seconds === 0 ? 'Off' : `${seconds} s`
+
+const stepKey = (
+  label: string,
+  glyph: string,
+  seconds: number,
+  isDisabled: boolean,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.button(
+    [
+      h.Type('button'),
+      h.Class('key size-12 shrink-0 px-0 text-lg'),
+      h.AriaLabel(label),
+      h.Disabled(isDisabled),
+      h.OnClick(Message.SelectedCountIn({ seconds })),
+    ],
+    [glyph],
+  )
+
+const recorderFormView = (
+  countInSeconds: number,
+  maybeNotice: Option.Option<string>,
+  isSaving: boolean,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.section(
+    [h.Class('panel flex flex-col gap-3 p-4')],
+    [
+      h.div(
+        [h.Class('flex flex-col gap-1')],
+        [
+          h.h2([h.Class('label'), h.Id('count-in-label')], ['Count-in']),
+          h.p(
+            [h.Class('text-sm text-ink-soft')],
+            [
+              'A silent countdown on the display after you tap record, so you can get your hands on the instrument. Used by the recorder and the Lyrics tab.',
+            ],
+          ),
+        ],
+      ),
+      h.div(
+        [
+          h.Class('flex items-center gap-2'),
+          h.Role('group'),
+          h.AriaLabelledBy('count-in-label'),
+        ],
+        [
+          stepKey(
+            'Shorter count-in',
+            '−',
+            countInSeconds - 1,
+            isSaving || countInSeconds <= 0,
+            h,
+          ),
+          h.output(
+            [
+              h.Class(
+                'lcd flex h-12 min-w-0 flex-1 items-center justify-center font-mono text-xl tabular-nums text-lcd-ink',
+              ),
+              h.AriaLive('polite'),
+            ],
+            [countInLabel(countInSeconds)],
+          ),
+          stepKey(
+            'Longer count-in',
+            '+',
+            countInSeconds + 1,
+            isSaving || countInSeconds >= MAX_COUNT_IN_SECONDS,
+            h,
+          ),
+        ],
+      ),
+      h.p(
+        [h.Class('label'), h.AriaLive('polite')],
+        [
+          isSaving
+            ? 'Saving…'
+            : Option.getOrElse(
+                maybeNotice,
+                () => `0 to ${MAX_COUNT_IN_SECONDS} seconds · 0 is off`,
+              ),
+        ],
+      ),
+    ],
+  )
+
+const recorderView = (model: Model, h: HtmlBuilder<Message>): Html =>
+  RecorderForm.match(model.recorder, {
+    Loading: () => h.p([h.Class('label py-6 text-center')], ['Loading…']),
+    Failed: ({ reason }) =>
+      h.p([h.Role('alert'), h.Class('text-signal')], [reason]),
+    Editing: ({ countInSeconds, maybeNotice }) =>
+      recorderFormView(countInSeconds, maybeNotice, false, h),
+    Saving: ({ countInSeconds }) =>
+      recorderFormView(countInSeconds, Option.none(), true, h),
+  })
 
 const mailingLine = (fan: Fan): Option.Option<string> =>
   Option.map(fan.maybeMailingAddress, address =>
@@ -460,6 +707,7 @@ const displayView = (model: Model, h: HtmlBuilder<Message>): Html => {
 const sectionsView = (model: Model, h: HtmlBuilder<Message>): Html => {
   const countOf: Record<Section, string> = {
     Profile: '',
+    Capture: '',
     Fans: Option.match(fanCount(model), {
       onNone: () => '',
       onSome: n => `${n}`,
@@ -471,17 +719,17 @@ const sectionsView = (model: Model, h: HtmlBuilder<Message>): Html => {
   }
   return h.div(
     [
-      h.Class('grid grid-cols-3 gap-1 rounded-xl border border-alu-dark p-1'),
+      h.Class('grid grid-cols-4 gap-1 rounded-xl border border-alu-dark p-1'),
       h.Role('tablist'),
     ],
-    Array.map(['Profile', 'Fans', 'Agents'] as const, section =>
+    Array.map(sections, section =>
       h.button(
         [
           h.Type('button'),
           h.Role('tab'),
           h.AriaSelected(model.section === section),
           h.Class(
-            `flex items-center justify-center gap-2 rounded-lg py-2 font-mono text-[11px] uppercase tracking-[0.2em] ${
+            `flex items-center justify-center gap-1.5 rounded-lg py-2 font-mono text-[11px] uppercase tracking-[0.15em] ${
               model.section === section
                 ? 'bg-ink text-lcd-ink'
                 : 'text-ink-soft hover:text-ink'
@@ -517,14 +765,16 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html =>
             Saving: ({ name, tagline }) =>
               profileFormView(model, name, tagline, true, h),
           })
-        : model.section === 'Fans'
-          ? asyncView(model.fans, fans => fansView(fans, h), h)
-          : h.submodel({
-              slotId: 'agent-access',
-              model: model.agentAccess,
-              view: AgentAccess.view,
-              toParentMessage: toGotAgentAccessMessage,
-            }),
+        : model.section === 'Capture'
+          ? recorderView(model, h)
+          : model.section === 'Fans'
+            ? asyncView(model.fans, fans => fansView(fans, h), h)
+            : h.submodel({
+                slotId: 'agent-access',
+                model: model.agentAccess,
+                view: AgentAccess.view,
+                toParentMessage: toGotAgentAccessMessage,
+              }),
     ],
   ),
 )

@@ -214,6 +214,7 @@ export const llmsTxt = (origin: string) => `# Audetic Takes
 - Album: an ordered set of songs. Songs on no album are singles.
 - Release status: Private (artist only), Shadow (listed publicly as "coming soon", not playable), Released (public can play the primary take).
 - Profile: artist name and tagline. Fans: people who signed up publicly.
+- Recorder settings: the count-in, a silent countdown in seconds (0 to 10, default 3) before the app's recorder starts a take.
 
 ## Audio
 

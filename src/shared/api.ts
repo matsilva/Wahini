@@ -13,6 +13,7 @@ import {
   LyricVersion,
   MailingAddress,
   Profile,
+  RecorderSettings,
   ReleaseStatus,
   Song,
   SongDetail,
@@ -196,6 +197,19 @@ export class StudioGroup extends HttpApiGroup.make('studio')
     HttpApiEndpoint.put('updateProfile', '/profile', {
       payload: Profile,
       success: Profile,
+      error: [...ArtistOnly, Invalid],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get('recorderSettings', '/recorder-settings', {
+      success: RecorderSettings,
+      error: ArtistOnly,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put('updateRecorderSettings', '/recorder-settings', {
+      payload: RecorderSettings,
+      success: RecorderSettings,
       error: [...ArtistOnly, Invalid],
     }),
   )

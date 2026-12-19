@@ -6,12 +6,14 @@ import {
   AgentKeyId,
   Album,
   AlbumId,
+  DEFAULT_COUNT_IN_SECONDS,
   Fan,
   FanId,
   LyricVersion,
   LyricVersionId,
   MailingAddress,
   Profile,
+  type RecorderSettings,
   ReleaseStatus,
   Song,
   SongId,
@@ -483,6 +485,31 @@ const make = Effect.gen(function* () {
       return next
     })
 
+  // NOTE: An artist who never changed the count-in has no row, so a new
+  // default in a later release reaches them too.
+  const COUNT_IN_SETTING = 'recorder.count_in_seconds'
+
+  const recorderSettings = sql<{ readonly value: string }>`
+    SELECT value FROM settings WHERE key = ${COUNT_IN_SETTING}
+  `.pipe(
+    orDie,
+    Effect.map((rows): RecorderSettings => ({
+      countInSeconds: Option.getOrElse(
+        Option.filter(
+          Option.map(Array.head(rows), row => Number(row.value)),
+          Number.isInteger,
+        ),
+        () => DEFAULT_COUNT_IN_SECONDS,
+      ),
+    })),
+  )
+
+  const saveRecorderSettings = (next: RecorderSettings) =>
+    sql`
+      INSERT INTO settings (key, value) VALUES (${COUNT_IN_SETTING}, ${String(next.countInSeconds)})
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value
+    `.pipe(orDie, Effect.as(next))
+
   const findFanByUsername = (username: string) =>
     sql<FanRow>`SELECT * FROM fans WHERE username = ${username}`.pipe(
       orDie,
@@ -655,6 +682,8 @@ const make = Effect.gen(function* () {
     renameAlbum,
     profile,
     saveProfile,
+    recorderSettings,
+    saveRecorderSettings,
     findFanByUsername,
     findFanById,
     fanIdentityTaken,

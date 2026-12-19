@@ -104,4 +104,40 @@ describe('deck view', () => {
       expect(role('button', { name: 'Record a take' })).toExist(),
     )
   })
+
+  test('the song strip shows the count-in and can cancel it', () => {
+    const songId = SongId.make('song-1')
+    const stripView = withViewInputs(songStripView, {
+      songId,
+      songTitle: 'Night Drive',
+    })()
+    scene(
+      { update, view: stripView },
+      given(
+        modifyFields(initModel(), {
+          deck: () => Deck.CountingIn({ remainingSeconds: 3 }),
+          maybePresetSongId: () => Option.some(songId),
+        }),
+      ),
+      expect(text('Count-in')).toExist(),
+      expect(text('3')).toExist(),
+      click(role('button', { name: 'Cancel count-in' })),
+      expect(role('button', { name: 'Record a take' })).toExist(),
+    )
+  })
+
+  test('the recorder display counts in, and the big button cancels', () => {
+    scene(
+      { update, view },
+      given(
+        modifyFields(initModel(), {
+          deck: () => Deck.CountingIn({ remainingSeconds: 2 }),
+        }),
+      ),
+      expect(text('Count-in')).toExist(),
+      expect(text('2')).toExist(),
+      click(role('button', { name: 'Cancel count-in' })),
+      expect(text('Tap to record')).toExist(),
+    )
+  })
 })
