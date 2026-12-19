@@ -10,6 +10,7 @@ import { modifyFields } from 'foldkit/struct'
 import * as Listbox from '@foldkit/ui/listbox'
 
 import { describeFailure, readAudioDuration, uploadTake, withApi } from '../api'
+import * as Deck from '../deck'
 import { Track } from '../player'
 import { captureRouter, libraryRouter } from '../route'
 import { SongChanges } from '../shared/api'
@@ -133,11 +134,13 @@ export const Message = defineMessageUnion({
   GotAlbumMenuMessage: { message: Listbox.Message },
   GotReleaseMenuMessage: { message: Listbox.Message },
   GotVersionMenuMessage: { message: Listbox.Message },
+  GotRecorderMessage: { message: Deck.Message },
 })
 export type Message = typeof Message.Type
 
 export const OutMessage = defineMessageUnion({
   RequestedPlayback: { queue: Schema.Array(Track), startIndex: Schema.Number },
+  GotRecorderMessage: { message: Deck.Message },
 })
 export type OutMessage = typeof OutMessage.Type
 
@@ -431,8 +434,19 @@ const foldVersionMenu = Update.foldChild({
           ),
 })
 
+// NOTE: The root informs the page when the recorder saved a take to this song,
+// so the take list refreshes in place and the open tab is kept.
+export const informTakeSaved = (model: Model): UpdateReturn => ({
+  model,
+  commands: [LoadSong({ songId: model.songId })],
+})
+
 export const update = (model: Model, message: Message): UpdateReturn =>
   Message.match<UpdateReturn>(message, {
+    GotRecorderMessage: ({ message: recorderMessage }) => ({
+      model,
+      outMessage: OutMessage.GotRecorderMessage({ message: recorderMessage }),
+    }),
     GotAlbumMenuMessage: ({ message: menuMessage }) =>
       foldAlbumMenu(model, menuMessage),
     GotReleaseMenuMessage: ({ message: menuMessage }) =>
@@ -1480,12 +1494,32 @@ const errorView = (model: Model, h: HtmlBuilder<Message>): Html =>
       ),
   })
 
+const recorderView = (
+  model: Model,
+  detail: SongDetail,
+  deck: Deck.Model,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.submodel({
+    slotId: 'song-recorder',
+    model: deck,
+    view: Deck.songStripView,
+    viewInputs: { songId: model.songId, songTitle: detail.song.title },
+    toParentMessage: message => Message.GotRecorderMessage({ message }),
+  })
+
+// NOTE: Once a take is rolling or waiting to be saved, the recorder takes the
+// whole dock on either tab, so stop, save and discard stay in thumb reach
+// while the lyrics scroll.
 const dockActionsView = (
   model: Model,
   detail: SongDetail,
-  isPlayerActive: boolean,
+  { isPlayerActive, deck }: ViewInputs,
   h: HtmlBuilder<Message>,
 ): ReadonlyArray<Html> => {
+  if (!Deck.isIdle(deck)) {
+    return [recorderView(model, detail, deck, h)]
+  }
   if (model.tab === 'Lyrics') {
     return Option.match(viewedVersion(model), {
       onNone: () => [
@@ -1501,6 +1535,7 @@ const dockActionsView = (
               : '✎ Edit',
           ],
         ),
+        recorderView(model, detail, deck, h),
         ...Option.match(detail.song.maybePrimaryTakeId, {
           onNone: () => [],
           onSome: takeId =>
@@ -1576,7 +1611,7 @@ const dockActionsView = (
 const detailView = (
   model: Model,
   detail: SongDetail,
-  isPlayerActive: boolean,
+  inputs: ViewInputs,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.div(
@@ -1607,8 +1642,8 @@ const detailView = (
         ],
       ),
       dockView(
-        isPlayerActive,
-        dockActionsView(model, detail, isPlayerActive, h),
+        inputs.isPlayerActive,
+        dockActionsView(model, detail, inputs, h),
         h,
       ),
       model.isEditingLyrics ? lyricsEditorView(model, detail, h) : h.empty,
@@ -1617,13 +1652,10 @@ const detailView = (
 
 export interface ViewInputs {
   readonly isPlayerActive: boolean
+  readonly deck: Deck.Model
 }
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { isPlayerActive }, h): Html =>
-    asyncView(
-      model.detail,
-      detail => detailView(model, detail, isPlayerActive, h),
-      h,
-    ),
+  (model, inputs, h): Html =>
+    asyncView(model.detail, detail => detailView(model, detail, inputs, h), h),
 )

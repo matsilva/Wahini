@@ -22,6 +22,7 @@ import { defineTaggedUnion } from 'foldkit/schema'
 import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, uploadTake, withApi } from './api'
+import { captureRouter } from './route'
 import { SongId, type SongWithTakes, formatDuration } from './shared/domain'
 import * as Stash from './stash'
 import { StashedTake } from './stash'
@@ -98,6 +99,8 @@ export type Model = typeof Model.Type
 
 export const Message = defineMessageUnion({
   ClickedRecord: {},
+  ClickedRecordForSong: { songId: SongId },
+  ClickedSaveToSong: { songId: SongId, title: Schema.String },
   ClickedPause: {},
   ClickedStop: {},
   ClickedDiscard: { id: Schema.String },
@@ -515,7 +518,7 @@ export const informMicrophoneFailed = (
   reason: string,
 ): UpdateReturn => update(model, Message.FailedAcquireMicrophone({ reason }))
 
-export const update = (model: Model, message: Message) =>
+export const update = (model: Model, message: Message): UpdateReturn =>
   Message.match<UpdateReturn>(message, {
     ClickedRecord: () =>
       Deck.match<UpdateReturn>(model.deck, {
@@ -532,6 +535,36 @@ export const update = (model: Model, message: Message) =>
         Arming: () => ({ model }),
         Stopping: () => ({ model }),
         Captured: () => ({ model }),
+      }),
+
+    ClickedRecordForSong: ({ songId }) =>
+      model.deck._tag === 'Ready' || model.deck._tag === 'MicBlocked'
+        ? update(
+            modifyFields(model, {
+              maybePresetSongId: () => Option.some(songId),
+            }),
+            Message.ClickedRecord(),
+          )
+        : { model },
+
+    ClickedSaveToSong: ({ songId, title }) =>
+      Deck.match<UpdateReturn>(model.deck, {
+        Captured: ({ take, step }) =>
+          step._tag === 'Saving'
+            ? { model }
+            : startSave(
+                modifyFields(model, {
+                  maybePendingDiscardId: () => Option.none(),
+                }),
+                take,
+                SaveTarget.ExistingSong({ songId, title }),
+              ),
+        Ready: () => ({ model }),
+        Arming: () => ({ model }),
+        Recording: () => ({ model }),
+        Paused: () => ({ model }),
+        Stopping: () => ({ model }),
+        MicBlocked: () => ({ model }),
       }),
 
     ClickedPause: () =>
@@ -1608,3 +1641,262 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html => {
     ],
   )
 })
+
+// SONG STRIP
+// The recorder as one docked row, for recording a take while reading a song
+// (its lyrics, say) without leaving the page. It drives the same deck, so a
+// take started here keeps rolling across navigation and lands in the same
+// stash and save flow as the full recorder.
+
+export interface SongStripInputs {
+  readonly songId: SongId
+  readonly songTitle: string
+}
+
+// NOTE: Ready is the only state where a song page shows its usual dock with a
+// record key beside it; every other state takes the whole dock row.
+export const isIdle = (model: Model): boolean => model.deck._tag === 'Ready'
+
+const stripDisplay = (
+  label: string,
+  detail: string,
+  isLive: boolean,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [
+      h.Class(
+        'lcd flex h-12 min-w-0 flex-1 items-center justify-between gap-3 px-3 text-[11px] uppercase tracking-[0.2em]',
+      ),
+      h.AriaLive('polite'),
+    ],
+    [
+      h.span(
+        [h.Class(`shrink-0 ${isLive ? 'text-signal' : 'text-lcd-dim'}`)],
+        [label],
+      ),
+      h.span(
+        [h.Class('min-w-0 truncate font-mono text-sm text-lcd-ink')],
+        [detail],
+      ),
+    ],
+  )
+
+const stripKey = (
+  label: string,
+  glyph: string,
+  tone: string,
+  message: Message,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.button(
+    [
+      h.Type('button'),
+      h.Class(`key ${tone} h-12 shrink-0 px-4 text-sm`),
+      h.AriaLabel(label),
+      h.OnClick(message),
+    ],
+    [glyph],
+  )
+
+const stripRow = (
+  children: ReadonlyArray<Html>,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [
+      h.Class('flex min-w-0 flex-1 items-center gap-2'),
+      h.AriaLabel('Recorder'),
+      h.Role('group'),
+    ],
+    children,
+  )
+
+const unsavedStripView = (
+  take: StashedTake,
+  { songId, songTitle }: SongStripInputs,
+  h: HtmlBuilder<Message>,
+): Html =>
+  stripRow(
+    [
+      stripDisplay('Take', formatDuration(take.durationMs), false, h),
+      stripKey(
+        'Discard this take',
+        '✕',
+        '',
+        Message.ClickedDiscard({ id: take.id }),
+        h,
+      ),
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key key-signal h-12 shrink-0 px-4 text-sm'),
+          h.AriaLabel(`Save this take to ${songTitle}`),
+          h.OnClick(Message.ClickedSaveToSong({ songId, title: songTitle })),
+        ],
+        ['Save take'],
+      ),
+    ],
+    h,
+  )
+
+const capturedStripView = (
+  model: Model,
+  take: StashedTake,
+  step: SaveStep,
+  inputs: SongStripInputs,
+  h: HtmlBuilder<Message>,
+): Html => {
+  if (!Option.contains(model.maybePresetSongId, inputs.songId)) {
+    return stripRow(
+      [
+        stripDisplay('Not saved', formatDuration(take.durationMs), true, h),
+        h.a(
+          [
+            h.Href(captureRouter({ maybeSongId: model.maybePresetSongId })),
+            h.Class('key key-ink h-12 shrink-0 px-4 text-sm'),
+          ],
+          ['Open recorder'],
+        ),
+      ],
+      h,
+    )
+  }
+  if (isPendingDiscard(model, take.id)) {
+    return h.div(
+      [
+        h.Role('alertdialog'),
+        h.AriaLabel(`Discard this take? ${DISCARD_FOR_GOOD}`),
+        h.Class('flex min-w-0 flex-1 items-center gap-2'),
+      ],
+      [
+        h.p(
+          [h.Class('min-w-0 flex-1 text-sm leading-tight')],
+          ['Discard this take for good?'],
+        ),
+        stripKey('Keep', 'Keep', '', Message.ClickedKeepTake(), h),
+        stripKey(
+          'Discard',
+          'Discard',
+          'key-signal',
+          Message.ClickedConfirmDiscard(),
+          h,
+        ),
+      ],
+    )
+  }
+  return SaveStep.match(step, {
+    Saving: () =>
+      stripRow(
+        [stripDisplay('Uploading', formatDuration(take.durationMs), false, h)],
+        h,
+      ),
+    Failed: ({ reason }) =>
+      stripRow(
+        [
+          h.p(
+            [h.Class('min-w-0 flex-1 text-xs leading-tight text-signal')],
+            [reason],
+          ),
+          stripKey(
+            'Discard this take',
+            '✕',
+            '',
+            Message.ClickedDiscard({ id: take.id }),
+            h,
+          ),
+          stripKey(
+            'Retry upload',
+            'Retry',
+            'key-signal',
+            Message.ClickedRetrySave(),
+            h,
+          ),
+        ],
+        h,
+      ),
+    Choosing: () => unsavedStripView(take, inputs, h),
+    NamingSong: () => unsavedStripView(take, inputs, h),
+    PickingSong: () => unsavedStripView(take, inputs, h),
+    Confirming: () => unsavedStripView(take, inputs, h),
+  })
+}
+
+export const songStripView = Submodel.defineView<
+  Model,
+  Message,
+  SongStripInputs
+>((model, inputs, h): Html =>
+  Deck.match(model.deck, {
+    Ready: () =>
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key key-signal h-12 flex-1 text-sm'),
+          h.AriaLabel('Record a take'),
+          h.OnClick(Message.ClickedRecordForSong({ songId: inputs.songId })),
+        ],
+        ['● Rec'],
+      ),
+    MicBlocked: ({ reason }) =>
+      stripRow(
+        [
+          h.p(
+            [
+              h.Role('alert'),
+              h.Class('min-w-0 flex-1 text-xs leading-tight text-signal'),
+            ],
+            [reason],
+          ),
+          stripKey('Dismiss', 'OK', '', Message.ClickedDismissNotice(), h),
+          stripKey(
+            'Try the microphone again',
+            '● Retry',
+            'key-signal',
+            Message.ClickedRecordForSong({ songId: inputs.songId }),
+            h,
+          ),
+        ],
+        h,
+      ),
+    Arming: () =>
+      stripRow([stripDisplay('Arming', 'Opening mic…', false, h)], h),
+    Recording: () =>
+      stripRow(
+        [
+          stripDisplay('● Rec', formatDuration(elapsedMs(model)), true, h),
+          stripKey('Pause', '❚❚', '', Message.ClickedPause(), h),
+          stripKey(
+            'Stop and keep this take',
+            '■ Stop',
+            'key-signal',
+            Message.ClickedStop(),
+            h,
+          ),
+        ],
+        h,
+      ),
+    Paused: () =>
+      stripRow(
+        [
+          stripDisplay('Paused', formatDuration(elapsedMs(model)), false, h),
+          stripKey('Resume', '●', '', Message.ClickedPause(), h),
+          stripKey(
+            'Stop and keep this take',
+            '■ Stop',
+            'key-signal',
+            Message.ClickedStop(),
+            h,
+          ),
+        ],
+        h,
+      ),
+    Stopping: () =>
+      stripRow(
+        [stripDisplay('Saving', formatDuration(elapsedMs(model)), false, h)],
+        h,
+      ),
+    Captured: ({ take, step }) =>
+      capturedStripView(model, take, step, inputs, h),
+  }),
+)

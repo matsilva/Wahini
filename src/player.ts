@@ -14,6 +14,7 @@ export const Track = Schema.Struct({
   takeId: TakeId,
   title: Schema.String,
   detail: Schema.String,
+  maybeDurationMs: Schema.Option(Schema.Number),
 })
 export type Track = typeof Track.Type
 
@@ -39,6 +40,17 @@ export const AudioState = defineTaggedUnion({
 })
 export type AudioState = typeof AudioState.Type
 
+// NOTE: While the seek bar is held, the thumb follows the finger and the
+// audio keeps its own time; one seek is sent on release. Until the audio
+// reports that seek finished, the bar keeps showing the target so late time
+// reports cannot snap the thumb back.
+export const Scrub = defineTaggedUnion({
+  Idle: {},
+  Dragging: { positionMs: Schema.Number },
+  Seeking: { positionMs: Schema.Number },
+})
+export type Scrub = typeof Scrub.Type
+
 export const Model = Schema.Struct({
   audio: AudioState,
   queue: Schema.Array(Track),
@@ -46,6 +58,7 @@ export const Model = Schema.Struct({
   playback: Playback,
   positionMs: Schema.Number,
   durationMs: Schema.Number,
+  scrub: Scrub,
 })
 export type Model = typeof Model.Type
 
@@ -56,6 +69,7 @@ export const initModel = (): Model => ({
   playback: Playback.Stopped(),
   positionMs: 0,
   durationMs: 0,
+  scrub: Scrub.Idle(),
 })
 
 // MESSAGE
@@ -67,7 +81,12 @@ export const Message = defineMessageUnion({
   ClickedClose: {},
   ClickedTrack: { index: Schema.Number },
   ChangedSeekPosition: { value: Schema.String },
-  AudioReportedTime: { positionMs: Schema.Number, durationMs: Schema.Number },
+  CommittedSeekPosition: { value: Schema.String },
+  AudioReportedTime: {
+    positionMs: Schema.Number,
+    maybeDurationMs: Schema.Option(Schema.Number),
+  },
+  AudioSeeked: {},
   AudioStartedPlaying: {},
   AudioPaused: {},
   AudioEnded: {},
@@ -160,7 +179,7 @@ const StopAudio = Command.define('StopAudio', {
   ),
 })
 
-const Seek = Command.define('Seek', {
+export const Seek = Command.define('Seek', {
   args: { positionMs: Schema.Number },
   messages: [Message.CompletedSeek],
   execute: ({ positionMs }) =>
@@ -182,10 +201,16 @@ export type UpdateReturn = Update.Return<Model, Message, AudioElementService>
 const currentTrack = (model: Model): Option.Option<Track> =>
   Array.get(model.queue, model.index)
 
+const knownDurationMs = (track: Track): number =>
+  Option.getOrElse(track.maybeDurationMs, () => 0)
+
 const startTrackAt = (model: Model, index: number): UpdateReturn =>
   Option.match(Array.get(model.queue, index), {
     onNone: () => ({
-      model: modifyFields(model, { playback: () => Playback.Stopped() }),
+      model: modifyFields(model, {
+        playback: () => Playback.Stopped(),
+        scrub: () => Scrub.Idle(),
+      }),
       commands: [StopAudio()],
     }),
     onSome: track => ({
@@ -193,7 +218,8 @@ const startTrackAt = (model: Model, index: number): UpdateReturn =>
         index: () => index,
         playback: () => Playback.Loading(),
         positionMs: () => 0,
-        durationMs: () => 0,
+        durationMs: () => knownDurationMs(track),
+        scrub: () => Scrub.Idle(),
       }),
       commands: [LoadTrack({ track })],
     }),
@@ -209,6 +235,40 @@ export const playQueue = (
 const hasNext = (model: Model): boolean => model.index + 1 < model.queue.length
 
 const RESTART_THRESHOLD_MS = 3000
+
+// NOTE: The seek bar runs on a fixed scale rather than milliseconds, so its
+// max never changes under a dragging thumb and the browser never clamps the
+// value against a stale max while the duration is still being learned.
+export const SEEK_SCALE = 1000
+
+const seekValueToMs = (model: Model, value: string): number =>
+  Number.clamp(
+    (globalThis.Number(value) / SEEK_SCALE) * model.durationMs || 0,
+    { minimum: 0, maximum: model.durationMs },
+  )
+
+// NOTE: MediaRecorder WebM files carry no duration, so the browser reports
+// Infinity for most recorded takes. The duration saved with the take fills in
+// until the browser learns a real one.
+const reportedDurationMs = (
+  model: Model,
+  maybeDurationMs: Option.Option<number>,
+): number =>
+  Option.getOrElse(
+    Option.filter(maybeDurationMs, durationMs => durationMs > 0),
+    () =>
+      Option.match(currentTrack(model), {
+        onNone: () => model.durationMs,
+        onSome: knownDurationMs,
+      }),
+  )
+
+const shownPositionMs = (model: Model): number =>
+  Scrub.match(model.scrub, {
+    Idle: () => model.positionMs,
+    Dragging: ({ positionMs }) => positionMs,
+    Seeking: ({ positionMs }) => positionMs,
+  })
 
 // NOTE: The root owns the audio element's lifecycle callbacks and informs the
 // player through these, rather than constructing player Messages itself.
@@ -249,7 +309,10 @@ export const update = (model: Model, message: Message) =>
     ClickedPrevious: () =>
       model.positionMs > RESTART_THRESHOLD_MS || model.index === 0
         ? {
-            model: modifyFields(model, { positionMs: () => 0 }),
+            model: modifyFields(model, {
+              positionMs: () => 0,
+              scrub: () => Scrub.Seeking({ positionMs: 0 }),
+            }),
             commands: [Seek({ positionMs: 0 })],
           }
         : startTrackAt(model, model.index - 1),
@@ -261,27 +324,48 @@ export const update = (model: Model, message: Message) =>
         playback: () => Playback.Stopped(),
         positionMs: () => 0,
         durationMs: () => 0,
+        scrub: () => Scrub.Idle(),
       }),
       commands: [StopAudio()],
     }),
 
     ClickedTrack: ({ index }) => startTrackAt(model, index),
 
-    ChangedSeekPosition: ({ value }) => {
-      const positionMs = Number.clamp(globalThis.Number(value), {
-        minimum: 0,
-        maximum: model.durationMs,
-      })
+    ChangedSeekPosition: ({ value }) =>
+      model.durationMs > 0
+        ? {
+            model: modifyFields(model, {
+              scrub: () =>
+                Scrub.Dragging({ positionMs: seekValueToMs(model, value) }),
+            }),
+          }
+        : { model },
+
+    CommittedSeekPosition: ({ value }) => {
+      if (model.durationMs <= 0) {
+        return { model: modifyFields(model, { scrub: () => Scrub.Idle() }) }
+      }
+      const positionMs = seekValueToMs(model, value)
       return {
-        model: modifyFields(model, { positionMs: () => positionMs }),
+        model: modifyFields(model, {
+          positionMs: () => positionMs,
+          scrub: () => Scrub.Seeking({ positionMs }),
+        }),
         commands: [Seek({ positionMs })],
       }
     },
 
-    AudioReportedTime: ({ positionMs, durationMs }) => ({
+    AudioReportedTime: ({ positionMs, maybeDurationMs }) => ({
       model: modifyFields(model, {
         positionMs: () => positionMs,
-        durationMs: () => durationMs,
+        durationMs: () => reportedDurationMs(model, maybeDurationMs),
+      }),
+    }),
+
+    AudioSeeked: () => ({
+      model: modifyFields(model, {
+        scrub: () =>
+          model.scrub._tag === 'Seeking' ? Scrub.Idle() : model.scrub,
       }),
     }),
 
@@ -303,6 +387,7 @@ export const update = (model: Model, message: Message) =>
             model: modifyFields(model, {
               playback: () => Playback.Stopped(),
               positionMs: () => 0,
+              scrub: () => Scrub.Idle(),
             }),
           },
 
@@ -313,6 +398,7 @@ export const update = (model: Model, message: Message) =>
             model: modifyFields(model, {
               playback: () =>
                 Playback.Failed({ reason: 'This take could not be played.' }),
+              scrub: () => Scrub.Idle(),
             }),
           },
 
@@ -370,15 +456,17 @@ export const streamAudioEvents = (audio: HTMLAudioElement) =>
           offer(
             Message.AudioReportedTime({
               positionMs: audio.currentTime * 1000,
-              durationMs: globalThis.Number.isFinite(audio.duration)
-                ? audio.duration * 1000
-                : 0,
+              maybeDurationMs:
+                globalThis.Number.isFinite(audio.duration) && audio.duration > 0
+                  ? Option.some(audio.duration * 1000)
+                  : Option.none(),
             }),
           )
         const listeners: ReadonlyArray<readonly [string, () => void]> = [
           ['timeupdate', reportTime],
           ['loadedmetadata', reportTime],
           ['durationchange', reportTime],
+          ['seeked', () => offer(Message.AudioSeeked())],
           ['playing', () => offer(Message.AudioStartedPlaying())],
           ['pause', () => offer(Message.AudioPaused())],
           ['ended', () => offer(Message.AudioEnded())],
@@ -438,9 +526,9 @@ const transportKey = (
     [glyph],
   )
 
-const progressPercent = (model: Model): number =>
+const progressRatio = (model: Model): number =>
   model.durationMs > 0
-    ? Math.min(100, Math.max(0, (model.positionMs / model.durationMs) * 100))
+    ? Math.min(1, Math.max(0, shownPositionMs(model) / model.durationMs))
     : 0
 
 const statusLine = (model: Model, track: Track): string =>
@@ -537,20 +625,24 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html =>
                         'w-10 shrink-0 font-mono text-[11px] text-ink-soft',
                       ),
                     ],
-                    [formatDuration(model.positionMs)],
+                    [formatDuration(shownPositionMs(model))],
                   ),
                   h.input([
                     h.Type('range'),
                     h.AriaLabel('Seek'),
                     h.AriaValuetext(
-                      `${formatDuration(model.positionMs)} of ${formatDuration(model.durationMs)}`,
+                      `${formatDuration(shownPositionMs(model))} of ${formatDuration(model.durationMs)}`,
                     ),
                     h.Min('0'),
-                    h.Max(`${Math.max(1, Math.round(model.durationMs))}`),
-                    h.Step('100'),
-                    h.Value(`${Math.round(model.positionMs)}`),
-                    h.Style({ '--progress': `${progressPercent(model)}%` }),
+                    h.Max(`${SEEK_SCALE}`),
+                    h.Step('1'),
+                    h.Value(`${Math.round(progressRatio(model) * SEEK_SCALE)}`),
+                    h.Disabled(model.durationMs <= 0),
+                    h.Style({ '--progress': `${progressRatio(model) * 100}%` }),
                     h.OnInput(value => Message.ChangedSeekPosition({ value })),
+                    h.OnChange(value =>
+                      Message.CommittedSeekPosition({ value }),
+                    ),
                     h.Class('scrubber min-w-0 flex-1'),
                   ]),
                   h.span(

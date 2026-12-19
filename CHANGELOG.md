@@ -18,8 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Simpler setup: one link creates a Cloudflare token with every permission filled in, and a finished deploy shows your app's address in the run summary.
 - Agent access: create a key under Setup → Agents and let an AI agent (Claude, Grok, ChatGPT, Cursor or your own bot) manage your songs, lyrics, takes, albums and releases. Ready-to-paste setup for each agent.
 - Your app now serves an MCP server at `/mcp`, its API description at `/api/openapi.json`, and a guide for AI models at `/llms.txt`.
-
 - Capture: throw away a take you don't want. After you stop recording, **✕ Discard** sits in the corner of the display whichever save step you're on, including when you record another take of a song. Unsaved takes in the list under the recorder each get a **✕** button too. Either way, you confirm before anything is deleted.
+- Record while you read your lyrics. On a song's **Lyrics** tab, **● Rec** sits next to **Edit**. While you record, the bottom bar shows the time with **Pause** and **■ Stop**, and the lyrics keep scrolling. After you stop, **Save take** adds the take to that song and **✕** discards it. Either way you stay on the lyrics.
+
+### Fixed
+
+- The player now shows the full length of recorded takes, which used to read 00:00. The seek bar works on phones and computers: the thumb follows your finger, and the take jumps there when you let go.
+- Audio now reaches the browser with its file size, so skipping around in a take works in Safari and on iPhone.
 
 ### Changed
 

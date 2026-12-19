@@ -312,14 +312,18 @@ const deckFold = {
   foldOutMessage: Deck.OutMessage.match<Step>({
     SavedTake:
       ({ songId }) =>
-      model => ({
-        model,
-        commands: [NavigateInternal({ url: songRouter({ songId }) })],
-      }),
+      model =>
+        model.page._tag === 'Song' && model.page.page.songId === songId
+          ? informSong(model, Song.informTakeSaved)
+          : {
+              model,
+              commands: [NavigateInternal({ url: songRouter({ songId }) })],
+            },
   }),
 }
 
-const foldDeck = Update.foldChild({ update: Deck.update, ...deckFold })
+const foldDeck: (model: Model, message: Deck.Message) => UpdateReturn =
+  Update.foldChild({ update: Deck.update, ...deckFold })
 
 const informDeck = Update.foldChild({
   update: (deck: Deck.Model, inform: (deck: Deck.Model) => Deck.UpdateReturn) =>
@@ -343,18 +347,34 @@ const foldLibrary = Update.foldChild({
   }),
 })
 
-const foldSong = Update.foldChild({
-  update: Song.update,
+const songFold = {
   read: (model: Model) =>
     model.page._tag === 'Song' ? Option.some(model.page.page) : Option.none(),
-  write: (model, nextPage) => withPage(model, Page.Song({ page: nextPage })),
-  toParentMessage: message => Message.GotSongMessage({ message }),
+  write: (model: Model, nextPage: Song.Model) =>
+    withPage(model, Page.Song({ page: nextPage })),
+  toParentMessage: (message: Song.Message) =>
+    Message.GotSongMessage({ message }),
   foldOutMessage: Song.OutMessage.match<Step>({
     RequestedPlayback:
       ({ queue, startIndex }) =>
       model =>
         playQueue(model, { queue, startIndex }),
+    GotRecorderMessage:
+      ({ message }) =>
+      model =>
+        foldDeck(model, message),
   }),
+}
+
+const foldSong = Update.foldChild({ update: Song.update, ...songFold })
+
+const informSong: (
+  model: Model,
+  inform: (song: Song.Model) => Song.UpdateReturn,
+) => UpdateReturn = Update.foldChild({
+  update: (song: Song.Model, inform: (song: Song.Model) => Song.UpdateReturn) =>
+    inform(song),
+  ...songFold,
 })
 
 const foldStream = Update.foldChild({
@@ -714,7 +734,10 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Html =>
         slotId: 'song',
         model: page,
         view: Song.view,
-        viewInputs: { isPlayerActive: model.player.queue.length > 0 },
+        viewInputs: {
+          isPlayerActive: model.player.queue.length > 0,
+          deck: model.deck,
+        },
         toParentMessage: message => Message.GotSongMessage({ message }),
       }),
     Stream: ({ page }) => {

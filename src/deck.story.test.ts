@@ -262,4 +262,58 @@ describe('deck', () => {
       }),
     )
   })
+
+  test('recording from a song page arms the deck for that song', () => {
+    story(
+      update,
+      given(initModel()),
+      message(Message.ClickedRecordForSong({ songId })),
+      model(armed => {
+        expect(armed.deck._tag).toBe('Arming')
+        expect(armed.maybePresetSongId).toEqual(Option.some(songId))
+      }),
+    )
+    story(
+      update,
+      given(recordingModel),
+      message(Message.ClickedRecordForSong({ songId })),
+      model(rolling => {
+        expect(rolling.deck._tag).toBe('Recording')
+        expect(rolling.maybePresetSongId).toEqual(Option.none())
+      }),
+    )
+  })
+
+  test('a take recorded on a song page saves straight to that song', () => {
+    story(
+      update,
+      given(
+        modifyFields(initModel(), {
+          deck: () => Deck.Captured({ take, step: { _tag: 'Choosing' } }),
+          stashed: () => [take],
+          maybePresetSongId: () => Option.some(songId),
+          maybePendingDiscardId: () => Option.some(take.id),
+        }),
+      ),
+      message(Message.ClickedSaveToSong({ songId, title: 'Night Drive' })),
+      model(saving => {
+        expect(saving.maybePendingDiscardId).toEqual(Option.none())
+        expect(saving.deck._tag === 'Captured' && saving.deck.step).toEqual({
+          _tag: 'Saving',
+          target: { _tag: 'ExistingSong', songId, title: 'Night Drive' },
+        })
+      }),
+      Command.expectExact(UploadCapturedTake),
+      Command.resolve(
+        UploadCapturedTake,
+        Message.SucceededUploadTake({ songId, stashId: take.id }),
+      ),
+      expectOutMessage(OutMessage.SavedTake({ songId })),
+      Command.resolve(DropStashedTake, Message.CompletedDropStashedTake()),
+      model(saved => {
+        expect(saved.deck._tag).toBe('Ready')
+        expect(saved.stashed).toEqual([])
+      }),
+    )
+  })
 })

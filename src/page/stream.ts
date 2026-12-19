@@ -73,8 +73,8 @@ const playableQueue = (catalog: Catalog): ReadonlyArray<Track> => {
     Array.getSomes(
       Array.map(tracks, track =>
         PublicTrack.match(track, {
-          Playable: ({ takeId, title }) =>
-            Option.some({ takeId, title, detail }),
+          Playable: ({ takeId, title, maybeDurationMs }) =>
+            Option.some({ takeId, title, detail, maybeDurationMs }),
           ComingSoon: () => Option.none(),
         }),
       ),

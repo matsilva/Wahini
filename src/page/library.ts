@@ -37,6 +37,7 @@ export const primaryTakeOf = (
 export const takeTrack = (song: Song, take: Take): Track => ({
   takeId: take.id,
   title: song.title,
+  maybeDurationMs: take.maybeDurationMs,
   detail: Option.contains(song.maybePrimaryTakeId, take.id)
     ? `${formatTakeNumber(take.number)} · Primary`
     : Option.match(take.maybeLabel, {

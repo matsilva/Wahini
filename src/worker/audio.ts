@@ -62,33 +62,47 @@ const uploadTake = Effect.gen(function* () {
   Effect.catch(() => Effect.succeed(jsonError(500, 'Upload failed.'))),
 )
 
-interface ByteRange {
-  readonly offset: number
-  readonly length: number
-}
+export type RangeRequest =
+  | { readonly _tag: 'Whole' }
+  | {
+      readonly _tag: 'Partial'
+      readonly offset: number
+      readonly length: number
+    }
+  | { readonly _tag: 'Unsatisfiable' }
 
-const parseRange = (
+const whole: RangeRequest = { _tag: 'Whole' }
+
+// NOTE: Browsers seek audio with single byte ranges. A header this cannot
+// read (multiple ranges, other units) is ignored and the whole file is sent,
+// as RFC 9110 allows; a readable range that starts past the end gets 416.
+export const parseRange = (
   header: string | undefined,
   size: number,
-): Option.Option<ByteRange> => {
+): RangeRequest => {
   const match = /^bytes=(\d*)-(\d*)$/.exec(String.trim(header ?? ''))
-  if (match === null || size === 0) {
-    return Option.none()
+  if (match === null) {
+    return whole
   }
   const [, startText = '', endText = ''] = match
   if (startText === '' && endText === '') {
-    return Option.none()
+    return whole
   }
   if (startText === '') {
     const suffix = Math.min(Number(endText), size)
-    return Option.some({ offset: size - suffix, length: suffix })
+    return suffix === 0
+      ? { _tag: 'Unsatisfiable' }
+      : { _tag: 'Partial', offset: size - suffix, length: suffix }
   }
   const start = Number(startText)
   const end = endText === '' ? size - 1 : Math.min(Number(endText), size - 1)
-  if (start > end || start >= size) {
-    return Option.none()
+  if (start >= size) {
+    return { _tag: 'Unsatisfiable' }
   }
-  return Option.some({ offset: start, length: end - start + 1 })
+  if (start > end) {
+    return whole
+  }
+  return { _tag: 'Partial', offset: start, length: end - start + 1 }
 }
 
 const SignedLinkQuery = Schema.Struct({
@@ -137,16 +151,22 @@ const streamTake = Effect.gen(function* () {
       : jsonError(404, 'Take not found.')
   }
 
-  const maybeRange = parseRange(request.headers['range'], take.sizeBytes)
+  const range = parseRange(request.headers['range'], take.sizeBytes)
+  if (range._tag === 'Unsatisfiable') {
+    return HttpServerResponse.empty({
+      status: 416,
+      headers: {
+        'accept-ranges': 'bytes',
+        'content-range': `bytes */${take.sizeBytes}`,
+      },
+    })
+  }
   const object = yield* Effect.promise(() =>
     env.AUDIO.get(
       audioKey,
-      Option.match(maybeRange, {
-        onNone: () => ({}),
-        onSome: range => ({
-          range: { offset: range.offset, length: range.length },
-        }),
-      }),
+      range._tag === 'Partial'
+        ? { range: { offset: range.offset, length: range.length } }
+        : {},
     ),
   )
   if (object === null) {
@@ -161,22 +181,27 @@ const streamTake = Effect.gen(function* () {
       : 'public, max-age=300',
     etag: object.httpEtag,
   })
+  if (range._tag === 'Partial') {
+    headers.set('content-length', `${range.length}`)
+    headers.set(
+      'content-range',
+      `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`,
+    )
+  } else {
+    headers.set('content-length', `${object.size}`)
+  }
+  const status = range._tag === 'Partial' ? 206 : 200
 
-  const response = Option.match(maybeRange, {
-    onNone: () => {
-      headers.set('content-length', `${object.size}`)
-      return new Response(object.body, { status: 200, headers })
+  // NOTE: The R2 body goes out as the raw Response. Converting it to an
+  // Effect stream would turn it into a stream of unknown length, which the
+  // Workers runtime sends chunked without Content-Length; browsers then cannot
+  // learn the file size, and seeking audio breaks.
+  return HttpServerResponse.raw(
+    new Response(object.body, { status, headers }),
+    {
+      status,
     },
-    onSome: range => {
-      headers.set('content-length', `${range.length}`)
-      headers.set(
-        'content-range',
-        `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`,
-      )
-      return new Response(object.body, { status: 206, headers })
-    },
-  })
-  return HttpServerResponse.fromWeb(response)
+  )
 }).pipe(
   Effect.catchTag('SchemaError', () =>
     Effect.succeed(jsonError(404, 'Take not found.')),
