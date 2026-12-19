@@ -11,11 +11,11 @@ import {
 import { modifyFields } from 'foldkit/struct'
 import { describe, expect, test } from 'vitest'
 
+import { LinkShare } from '../shareLink'
 import { MAX_COUNT_IN_SECONDS } from '../shared/domain'
 import {
   Message,
   OutMessage,
-  PublicLink,
   RecorderForm,
   SaveRecorderSettings,
   SharePublicPage,
@@ -107,14 +107,14 @@ describe('setup share public page', () => {
       given(init().model),
       message(Message.ClickedSharePublicPage()),
       model(sharing => {
-        expect(sharing.publicLink).toEqual(PublicLink.Sharing())
+        expect(sharing.publicLink).toEqual(LinkShare.Sharing())
       }),
       Command.resolve(
         SharePublicPage,
         Message.CompletedSharePublicPage({ outcome: 'Copied' }),
       ),
       model(copied => {
-        expect(copied.publicLink).toEqual(PublicLink.Copied())
+        expect(copied.publicLink).toEqual(LinkShare.Copied())
       }),
     )
   })
@@ -129,7 +129,7 @@ describe('setup share public page', () => {
         Message.CompletedSharePublicPage({ outcome: 'Cancelled' }),
       ),
       model(cancelled => {
-        expect(cancelled.publicLink).toEqual(PublicLink.Idle())
+        expect(cancelled.publicLink).toEqual(LinkShare.Idle())
       }),
     )
   })
@@ -145,7 +145,7 @@ describe('setup share public page', () => {
       ),
       model(failed => {
         expect(failed.publicLink).toEqual(
-          PublicLink.Failed({ reason: 'Couldn’t copy the link.' }),
+          LinkShare.Failed({ reason: 'Couldn’t copy the link.' }),
         )
       }),
     )
@@ -155,7 +155,7 @@ describe('setup share public page', () => {
     story(
       update,
       given(
-        modifyFields(init().model, { publicLink: () => PublicLink.Sharing() }),
+        modifyFields(init().model, { publicLink: () => LinkShare.Sharing() }),
       ),
       message(Message.ClickedSharePublicPage()),
       Command.expectNone(),

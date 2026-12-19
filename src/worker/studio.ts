@@ -9,6 +9,7 @@ import {
   NotFound,
   type SongChanges,
   type UploadedTake,
+  songPagePath,
 } from '../shared/api'
 import {
   type AlbumId,
@@ -24,6 +25,7 @@ import {
   type Take,
   TakeId,
   type TakeSource,
+  findPublicTrack,
 } from '../shared/domain'
 import { Env } from './env'
 import { Store } from './store'
@@ -412,3 +414,25 @@ export const catalog = Effect.gen(function* () {
   const result: Catalog = { profile, albums: publicAlbums, singles }
   return result
 })
+
+// SONG LINKS
+// NOTE: What a song link shows the public: the song to play, a teaser, or
+// nothing about it while it is private.
+
+export type SongLinkShows = 'Playable' | 'ComingSoon' | 'NotPublic'
+
+export const songLink = (songId: SongId, origin: string) =>
+  Effect.gen(function* () {
+    const store = yield* Store
+    const song = yield* orNotFound('song')(store.findSong(songId))
+    const shows: SongLinkShows = Option.match(
+      findPublicTrack(yield* catalog, songId),
+      { onNone: () => 'NotPublic', onSome: track => track._tag },
+    )
+    return {
+      songId: song.id,
+      title: song.title,
+      url: `${origin}${songPagePath(song.id)}`,
+      shows,
+    }
+  })

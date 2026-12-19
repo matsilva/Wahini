@@ -551,6 +551,22 @@ const ListFans = artistTool(
   READ,
 )
 
+const GetSongLink = artistTool(
+  'get_song_link',
+  {
+    description:
+      'Get the link to share one song with a friend or post it publicly. It opens the artist’s public page on that song, and link previews in messages and social apps show the song title and the artist. `shows` says what the public sees there: Playable (Released with a primary take), ComingSoon (Shadow) or NotPublic (Private, or Released without a take: the page says the song isn’t out, and the preview names nothing). Release the song with update_song before sharing a NotPublic link.',
+    parameters: Schema.Struct({ songId: songIdField }),
+    success: Schema.Struct({
+      songId: SongId,
+      title: Schema.String,
+      url: Schema.String,
+      shows: Schema.Literals(['Playable', 'ComingSoon', 'NotPublic']),
+    }),
+  },
+  READ,
+)
+
 const GetPublicCatalog = artistTool(
   'get_public_catalog',
   {
@@ -584,6 +600,7 @@ export const ArtistTools = Toolkit.make(
   GetRecorderSettings,
   UpdateRecorderSettings,
   ListFans,
+  GetSongLink,
   GetPublicCatalog,
 )
 
@@ -992,6 +1009,11 @@ const ArtistToolHandlers = ArtistTools.toLayer({
 
   list_fans: () => asTool(Effect.map(Studio.listFans, fans => ({ fans }))),
 
+  get_song_link: ({ songId }) =>
+    asTool(
+      Effect.flatMap(requestOrigin, origin => Studio.songLink(songId, origin)),
+    ),
+
   get_public_catalog: () => asTool(Studio.catalog),
 })
 
@@ -1009,7 +1031,7 @@ Vocabulary:
 - Fans: people who signed up on the public page; their contact details are private.
 - Recorder settings: the count-in, a silent countdown in seconds before the app's recorder starts a take (default 3, 0 turns it off).
 
-Tips: find ids with list_songs (filter by title with "query") and list_albums. get_song shows a song's takes and lyrics. To hear or hand off a take's audio, get_take_audio_link returns a temporary URL. Add audio with add_take_from_url (files up to 95 MB) or add_take_from_base64 (short clips up to 10 MB). Timestamps are Unix epoch milliseconds. Errors come back as tool errors with a message saying what to fix.`
+Tips: find ids with list_songs (filter by title with "query") and list_albums. get_song shows a song's takes and lyrics. To hear or hand off a take's audio, get_take_audio_link returns a temporary URL. To share a song with fans, get_song_link returns its public link. Add audio with add_take_from_url (files up to 95 MB) or add_take_from_base64 (short clips up to 10 MB). Timestamps are Unix epoch milliseconds. Errors come back as tool errors with a message saying what to fix.`
 
 const unauthorized = (message: string) =>
   HttpServerResponse.jsonUnsafe(
@@ -1085,9 +1107,11 @@ export const studioToolCoverage: Record<
   fans: ['list_fans'],
 }
 
-// The audio routes in ./audio.ts and the public catalog.
+// The audio routes in ./audio.ts, the public catalog and the song links
+// served by ./songPage.ts.
 export const otherToolCoverage = {
   uploadTake: ['add_take_from_url', 'add_take_from_base64'],
   takeAudio: ['get_take_audio_link'],
   catalog: ['get_public_catalog'],
+  songPage: ['get_song_link'],
 } satisfies Record<string, ReadonlyArray<ArtistToolName>>

@@ -50,7 +50,11 @@ export default Alchemy.Stack(
         logs: { enabled: true, invocationLogs: true, headSamplingRate: 1 },
         issues: { enabled: true },
       },
-      assets: { runWorkerFirst: ['/api/*', '/mcp', '/llms.txt'] },
+      // NOTE: /listen/* is the public page opened on one song; the Worker adds
+      // that song's link preview tags to the app's page.
+      assets: {
+        runWorkerFirst: ['/api/*', '/mcp', '/llms.txt', '/listen/*'],
+      },
     })
 
     return { url: site.url.as<string>() }

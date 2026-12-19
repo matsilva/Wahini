@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Share a single song. On your public page, every song has a **↗** button next to it, and so does the display on a song's page (**↗ Share**) once the song is a Teaser or Released. On a computer it copies the song's link so you can paste it anywhere. On a phone it opens the share sheet, so you can send it in a message or post it to an app.
+- A song's link opens your public page on that song: it is highlighted, and **▶ Play** at the bottom plays it straight away. A Teaser's link says it's coming soon. A private song's link shows nothing about it.
+- Song links show a preview with the song title and your name when you paste them into messages and social apps.
+- AI agents can get a song's link to share, with the new `get_song_link` tool.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

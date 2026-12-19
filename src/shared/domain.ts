@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { Array, Option, Schema } from 'effect'
 import { defineTaggedUnion } from 'foldkit/schema'
 
 // IDENTIFIERS
@@ -150,6 +150,17 @@ export const Catalog = Schema.Struct({
   singles: Schema.Array(PublicTrack),
 })
 export type Catalog = typeof Catalog.Type
+
+export const publicTracks = (catalog: Catalog): ReadonlyArray<PublicTrack> => [
+  ...Array.flatMap(catalog.albums, ({ tracks }) => tracks),
+  ...catalog.singles,
+]
+
+export const findPublicTrack = (
+  catalog: Catalog,
+  songId: SongId,
+): Option.Option<PublicTrack> =>
+  Array.findFirst(publicTracks(catalog), track => track.songId === songId)
 
 // VIEWER
 

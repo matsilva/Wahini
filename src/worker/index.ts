@@ -4,7 +4,7 @@ import { HttpApiBuilder } from 'effect/http-api'
 
 import { D1Client } from '@effect/sql-d1'
 
-import { AudeticApi, llmsTxtPath, mcpPath } from '../shared/api'
+import { AudeticApi, llmsTxtPath, mcpPath, songPagePrefix } from '../shared/api'
 import { AgentDocRoutes } from './agentDocs'
 import { AudioRoutes } from './audio'
 import { isBearerRequest } from './auth'
@@ -12,13 +12,8 @@ import { Env, type WorkerEnv } from './env'
 import { ApiHandlers } from './handlers'
 import { McpRoutes } from './mcp'
 import { handleLegacyMcp, isLegacyMcpRequest } from './mcpCompat'
+import { SongPageRoutes } from './songPage'
 import { Store } from './store'
-
-interface AssetsBinding {
-  readonly fetch: (request: Request) => Promise<Response>
-}
-
-type Bindings = WorkerEnv & { readonly ASSETS: AssetsBinding }
 
 const makeHandler = (env: WorkerEnv) => {
   const Services = Store.layer.pipe(
@@ -34,6 +29,7 @@ const makeHandler = (env: WorkerEnv) => {
     ApiRoutes,
     AudioRoutes,
     AgentDocRoutes,
+    SongPageRoutes,
     McpRoutes(Services),
   ).pipe(
     HttpRouter.provideRequest(Services),
@@ -50,6 +46,7 @@ let cachedHandler: ReturnType<typeof makeHandler> | undefined
 
 const isWorkerPath = (pathname: string): boolean =>
   pathname.startsWith('/api/') ||
+  pathname.startsWith(songPagePrefix) ||
   pathname === mcpPath ||
   pathname === llmsTxtPath
 
@@ -69,7 +66,7 @@ const isCrossSiteWrite = (request: Request, url: URL): boolean => {
 }
 
 export default {
-  fetch(request: Request, env: Bindings): Promise<Response> {
+  fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url)
     if (!isWorkerPath(url.pathname)) {
       return env.ASSETS.fetch(request)

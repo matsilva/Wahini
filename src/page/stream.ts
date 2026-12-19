@@ -1,5 +1,6 @@
 import { Array, Effect, Option, Schema, String } from 'effect'
 import { AsyncData, Command, Submodel, type Update } from 'foldkit'
+import * as Dom from 'foldkit/dom'
 import { Html, HtmlBuilder } from 'foldkit/html'
 import { defineMessageUnion } from 'foldkit/message'
 import { modifyFields } from 'foldkit/struct'
@@ -8,12 +9,21 @@ import { describeFailure, withApi } from '../api'
 import { Track } from '../player'
 import { joinRouter } from '../route'
 import {
+  LinkShare,
+  ShareLinkOutcome,
+  linkShareAfter,
+  shareSongLink,
+} from '../shareLink'
+import {
   Catalog,
   PublicTrack,
   type PublicTrack as PublicTrackType,
+  SongId,
   TakeId,
   type Viewer,
+  findPublicTrack,
   formatDuration,
+  publicTracks,
 } from '../shared/domain'
 import { asyncView, indexLabel } from '../ui'
 
@@ -21,7 +31,15 @@ import { asyncView, indexLabel } from '../ui'
 
 const CatalogData = AsyncData.Schema(Catalog, Schema.String)
 
-export const Model = Schema.Struct({ catalog: CatalogData.schema })
+// The share button of one song: only one link is handed out at a time.
+export const SongShare = Schema.Struct({ songId: SongId, share: LinkShare })
+export type SongShare = typeof SongShare.Type
+
+export const Model = Schema.Struct({
+  catalog: CatalogData.schema,
+  maybeLinkedSongId: Schema.Option(SongId),
+  maybeSongShare: Schema.Option(SongShare),
+})
 export type Model = typeof Model.Type
 
 // MESSAGE
@@ -31,6 +49,10 @@ export const Message = defineMessageUnion({
   ClickedPlayEverything: {},
   SucceededLoadCatalog: { catalog: Catalog },
   FailedLoadCatalog: { reason: Schema.String },
+  CompletedScrollToLinkedSong: {},
+  ClickedShareSong: { songId: SongId, title: Schema.String },
+  CompletedShareSongLink: { songId: SongId, outcome: ShareLinkOutcome },
+  FailedShareSongLink: { songId: SongId, reason: Schema.String },
 })
 export type Message = typeof Message.Type
 
@@ -53,10 +75,44 @@ const LoadCatalog = Command.define('LoadCatalog', {
   ),
 })
 
+export const trackElementId = (songId: SongId): string => `track-${songId}`
+
+export const ScrollToLinkedSong = Command.define('ScrollToLinkedSong', {
+  args: { songId: SongId },
+  messages: [Message.CompletedScrollToLinkedSong],
+  execute: ({ songId }) =>
+    Dom.scrollIntoViewAfterPaint(`#${trackElementId(songId)}`, {
+      block: 'center',
+    }).pipe(Effect.ignore, Effect.as(Message.CompletedScrollToLinkedSong())),
+})
+
+export const ShareSongLink = Command.define('ShareSongLink', {
+  args: { songId: SongId, title: Schema.String },
+  messages: [Message.CompletedShareSongLink, Message.FailedShareSongLink],
+  execute: ({ songId, title }) =>
+    shareSongLink(songId, title).pipe(
+      Effect.map(outcome =>
+        Message.CompletedShareSongLink({ songId, outcome }),
+      ),
+      Effect.catch(error =>
+        Effect.succeed(
+          Message.FailedShareSongLink({ songId, reason: error.message }),
+        ),
+      ),
+    ),
+})
+
 // INIT
 
-export const init = (): Update.Return<Model, Message> => ({
-  model: { catalog: CatalogData.Loading() },
+// NOTE: A song link (/listen/<songId>) opens this page on that song.
+export const init = (
+  maybeLinkedSongId: Option.Option<SongId>,
+): Update.Return<Model, Message> => ({
+  model: {
+    catalog: CatalogData.Loading(),
+    maybeLinkedSongId,
+    maybeSongShare: Option.none(),
+  },
   commands: [LoadCatalog()],
 })
 
@@ -86,6 +142,44 @@ const playableQueue = (catalog: Catalog): ReadonlyArray<Track> => {
     ...toTracks(`${catalog.profile.name} · Single`, catalog.singles),
   ]
 }
+
+const linkedTrack = (
+  catalog: Catalog,
+  maybeLinkedSongId: Option.Option<SongId>,
+): Option.Option<PublicTrackType> =>
+  Option.flatMap(maybeLinkedSongId, songId => findPublicTrack(catalog, songId))
+
+export const linkedSongTitle = (model: Model): Option.Option<string> =>
+  Option.map(
+    Option.flatMap(AsyncData.getData(model.catalog), catalog =>
+      linkedTrack(catalog, model.maybeLinkedSongId),
+    ),
+    track => track.title,
+  )
+
+const shareTitle = (model: Model, title: string): string =>
+  Option.match(AsyncData.getData(model.catalog), {
+    onNone: () => title,
+    onSome: catalog =>
+      String.isEmpty(catalog.profile.name)
+        ? title
+        : `${title} · ${catalog.profile.name}`,
+  })
+
+const withShareOf = (
+  model: Model,
+  songId: SongId,
+  share: LinkShare,
+): UpdateReturn => ({
+  model: Option.exists(
+    model.maybeSongShare,
+    songShare => songShare.songId === songId,
+  )
+    ? modifyFields(model, {
+        maybeSongShare: () => Option.some({ songId, share }),
+      })
+    : model,
+})
 
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
@@ -124,94 +218,278 @@ export const update = (model: Model, message: Message) =>
         },
       }),
 
-    SucceededLoadCatalog: ({ catalog }) => ({
-      model: modifyFields(model, {
+    SucceededLoadCatalog: ({ catalog }) => {
+      const loaded = modifyFields(model, {
         catalog: () => CatalogData.Success({ data: catalog }),
-      }),
-    }),
+      })
+      return Option.match(linkedTrack(catalog, model.maybeLinkedSongId), {
+        onNone: () => ({ model: loaded }),
+        onSome: ({ songId }) => ({
+          model: loaded,
+          commands: [ScrollToLinkedSong({ songId })],
+        }),
+      })
+    },
 
     FailedLoadCatalog: ({ reason }) => ({
       model: modifyFields(model, {
         catalog: () => CatalogData.Failure({ error: reason }),
       }),
     }),
+
+    CompletedScrollToLinkedSong: () => ({ model }),
+
+    ClickedShareSong: ({ songId, title }) =>
+      Option.exists(
+        model.maybeSongShare,
+        ({ share }) => share._tag === 'Sharing',
+      )
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              maybeSongShare: () =>
+                Option.some({ songId, share: LinkShare.Sharing() }),
+            }),
+            commands: [
+              ShareSongLink({ songId, title: shareTitle(model, title) }),
+            ],
+          },
+
+    CompletedShareSongLink: ({ songId, outcome }) =>
+      withShareOf(model, songId, linkShareAfter(outcome)),
+
+    FailedShareSongLink: ({ songId, reason }) =>
+      withShareOf(model, songId, LinkShare.Failed({ reason })),
   })
 
 // VIEW
 
+interface TrackContext {
+  readonly maybeLinkedSongId: Option.Option<SongId>
+  readonly maybeSongShare: Option.Option<SongShare>
+}
+
+const shareOf = (context: TrackContext, songId: SongId): LinkShare =>
+  Option.match(
+    Option.filter(
+      context.maybeSongShare,
+      songShare => songShare.songId === songId,
+    ),
+    { onNone: () => LinkShare.Idle(), onSome: ({ share }) => share },
+  )
+
+const shareButtonView = (
+  songId: SongId,
+  title: string,
+  share: LinkShare,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.button(
+    [
+      h.Type('button'),
+      h.Class(
+        `flex size-9 shrink-0 items-center justify-center rounded-md font-mono text-sm hover:text-signal disabled:opacity-50 ${share._tag === 'Copied' ? 'text-signal' : 'text-ink-faint'}`,
+      ),
+      h.AriaLabel(`Share ${title}`),
+      h.Title('Share a link to this song'),
+      h.Disabled(share._tag === 'Sharing'),
+      h.OnClick(Message.ClickedShareSong({ songId, title })),
+    ],
+    [share._tag === 'Copied' ? '✓' : '↗'],
+  )
+
+const shareStatusView = (share: LinkShare, h: HtmlBuilder<Message>): Html =>
+  LinkShare.match(share, {
+    Idle: () => h.empty,
+    Sharing: () => h.empty,
+    Copied: () =>
+      h.p(
+        [h.Role('status'), h.Class('pb-2 pl-9 text-xs text-ink-soft')],
+        ['Link copied. Paste it anywhere to share this song.'],
+      ),
+    Failed: ({ reason }) =>
+      h.p(
+        [h.Role('alert'), h.Class('pb-2 pl-9 text-xs break-all text-signal')],
+        [reason],
+      ),
+  })
+
+const trackRowClass = (isLinked: boolean): string =>
+  `-mx-2 rounded-md px-2 ${isLinked ? 'bg-signal/10 ring-1 ring-signal/40' : ''}`
+
 const trackView = (
   track: PublicTrackType,
   index: number,
+  context: TrackContext,
   h: HtmlBuilder<Message>,
-): Html =>
-  PublicTrack.match(track, {
+): Html => {
+  const isLinked = Option.contains(context.maybeLinkedSongId, track.songId)
+  const share = shareOf(context, track.songId)
+  return PublicTrack.match(track, {
     Playable: ({ songId, takeId, title, maybeDurationMs }) =>
       h.keyed('li')(
         songId,
-        [],
+        [h.Id(trackElementId(songId)), h.Class(trackRowClass(isLinked))],
         [
-          h.button(
+          h.div(
+            [h.Class('flex items-center gap-1')],
             [
-              h.Type('button'),
-              h.Class('group flex w-full items-center gap-3 py-2 text-left'),
-              h.OnClick(Message.ClickedPlay({ takeId })),
-            ],
-            [
-              h.span(
+              h.button(
                 [
+                  h.Type('button'),
                   h.Class(
-                    'w-6 font-mono text-xs text-ink-faint group-hover:hidden',
+                    'group flex min-w-0 flex-1 items-center gap-3 py-2 text-left',
+                  ),
+                  ...(isLinked ? [h.AriaCurrent('true')] : []),
+                  h.OnClick(Message.ClickedPlay({ takeId })),
+                ],
+                [
+                  h.span(
+                    [
+                      h.Class(
+                        'w-6 font-mono text-xs text-ink-faint group-hover:hidden',
+                      ),
+                    ],
+                    [indexLabel(index)],
+                  ),
+                  h.span(
+                    [
+                      h.Class('hidden w-6 text-signal group-hover:inline'),
+                      h.AriaHidden(true),
+                    ],
+                    ['▶'],
+                  ),
+                  h.span(
+                    [h.Class('flex-1 truncate group-hover:text-signal')],
+                    [title],
+                  ),
+                  h.span(
+                    [h.Class('font-mono text-xs text-ink-faint')],
+                    [
+                      Option.match(maybeDurationMs, {
+                        onNone: () => '',
+                        onSome: formatDuration,
+                      }),
+                    ],
                   ),
                 ],
-                [indexLabel(index)],
               ),
-              h.span(
-                [
-                  h.Class('hidden w-6 text-signal group-hover:inline'),
-                  h.AriaHidden(true),
-                ],
-                ['▶'],
-              ),
-              h.span(
-                [h.Class('flex-1 truncate group-hover:text-signal')],
-                [title],
-              ),
-              h.span(
-                [h.Class('font-mono text-xs text-ink-faint')],
-                [
-                  Option.match(maybeDurationMs, {
-                    onNone: () => '',
-                    onSome: formatDuration,
-                  }),
-                ],
-              ),
+              shareButtonView(songId, title, share, h),
             ],
           ),
+          shareStatusView(share, h),
         ],
       ),
     ComingSoon: ({ songId, title }) =>
       h.keyed('li')(
         songId,
+        [h.Id(trackElementId(songId)), h.Class(trackRowClass(isLinked))],
         [
-          h.Class('flex items-center gap-3 py-2 text-ink-faint'),
-          h.AriaDisabled(true),
-        ],
-        [
-          h.span([h.Class('w-6 font-mono text-xs')], [indexLabel(index)]),
-          h.span([h.Class('flex-1 truncate')], [title]),
-          h.span([h.Class('chip')], ['Soon']),
+          h.div(
+            [h.Class('flex items-center gap-1')],
+            [
+              h.div(
+                [
+                  h.Class(
+                    'flex min-w-0 flex-1 items-center gap-3 py-2 text-ink-faint',
+                  ),
+                  h.AriaDisabled(true),
+                ],
+                [
+                  h.span(
+                    [h.Class('w-6 font-mono text-xs')],
+                    [indexLabel(index)],
+                  ),
+                  h.span([h.Class('flex-1 truncate')], [title]),
+                  h.span([h.Class('chip')], ['Soon']),
+                ],
+              ),
+              shareButtonView(songId, title, share, h),
+            ],
+          ),
+          shareStatusView(share, h),
         ],
       ),
   })
+}
 
 const trackListView = (
   tracks: ReadonlyArray<PublicTrackType>,
+  context: TrackContext,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.ol(
     [h.Class('divide-y divide-alu-dark')],
-    Array.map(tracks, (track, index) => trackView(track, index, h)),
+    Array.map(tracks, (track, index) => trackView(track, index, context, h)),
   )
+
+// NOTE: Says what became of the song a link pointed to when there is nothing
+// to play: a teaser, or a song that is not (or no longer) public.
+const linkedNoticeView = (
+  catalog: Catalog,
+  maybeLinkedSongId: Option.Option<SongId>,
+  h: HtmlBuilder<Message>,
+): Html =>
+  Option.match(maybeLinkedSongId, {
+    onNone: () => h.empty,
+    onSome: songId =>
+      Option.match(findPublicTrack(catalog, songId), {
+        onNone: () =>
+          h.p(
+            [h.Role('status'), h.Class('panel px-4 py-3 text-sm')],
+            ['That song isn’t out right now. Here’s everything that is.'],
+          ),
+        onSome: track =>
+          PublicTrack.match(track, {
+            Playable: () => h.empty,
+            ComingSoon: ({ title }) =>
+              h.p(
+                [h.Role('status'), h.Class('panel px-4 py-3 text-sm')],
+                [`“${title}” is coming soon.`],
+              ),
+          }),
+      }),
+  })
+
+const dockButtonsView = (
+  catalog: Catalog,
+  maybeLinkedSongId: Option.Option<SongId>,
+  h: HtmlBuilder<Message>,
+): ReadonlyArray<Html> => {
+  const playAll = (className: string, label: string) =>
+    h.button(
+      [
+        h.Type('button'),
+        h.Class(className),
+        h.OnClick(Message.ClickedPlayEverything()),
+      ],
+      [label],
+    )
+  return Option.match(
+    Option.flatMap(linkedTrack(catalog, maybeLinkedSongId), track =>
+      PublicTrack.match(track, {
+        Playable: playable => Option.some(playable),
+        ComingSoon: () => Option.none(),
+      }),
+    ),
+    {
+      onNone: () => [
+        playAll('key key-signal h-12 w-full text-sm', '▶ Play all'),
+      ],
+      onSome: ({ takeId, title }) => [
+        h.button(
+          [
+            h.Type('button'),
+            h.Class('key key-signal h-12 min-w-0 flex-1 text-sm'),
+            h.OnClick(Message.ClickedPlay({ takeId })),
+          ],
+          [h.span([h.Class('truncate')], [`▶ Play ${title}`])],
+        ),
+        playAll('key h-12 shrink-0 px-4 text-sm', 'All'),
+      ],
+    },
+  )
+}
 
 // NOTE: One slim line under the music. The nav already offers Sign in.
 // NOTE: Lives in the display's top row, so a visitor sees it first.
@@ -262,21 +540,22 @@ const meterView = (seed: string, h: HtmlBuilder<Message>): Html => {
 }
 
 const catalogView = (
+  model: Model,
   catalog: Catalog,
   viewer: Viewer,
   isPlayerActive: boolean,
   h: HtmlBuilder<Message>,
 ): Html => {
+  const context: TrackContext = {
+    maybeLinkedSongId: model.maybeLinkedSongId,
+    maybeSongShare: model.maybeSongShare,
+  }
   const isEmpty =
     Array.isReadonlyArrayEmpty(catalog.albums) &&
     Array.isReadonlyArrayEmpty(catalog.singles)
   const albumCount = catalog.albums.length
-  const allTracks = [
-    ...Array.flatMap(catalog.albums, ({ tracks }) => tracks),
-    ...catalog.singles,
-  ]
   const playableCount = Array.filter(
-    allTracks,
+    publicTracks(catalog),
     track => track._tag === 'Playable',
   ).length
   const stats = Array.join(
@@ -344,6 +623,7 @@ const catalogView = (
           ),
         ],
       ),
+      linkedNoticeView(catalog, model.maybeLinkedSongId, h),
       isEmpty
         ? h.p([h.Class('label py-10 text-center')], ['New music soon'])
         : h.empty,
@@ -358,7 +638,7 @@ const catalogView = (
                 h.span([h.Class('label')], [`${tracks.length} tracks`]),
               ],
             ),
-            trackListView(tracks, h),
+            trackListView(tracks, context, h),
           ],
         ),
       ),
@@ -368,7 +648,7 @@ const catalogView = (
             [h.Class('panel px-4 py-3'), h.AriaLabel('Singles')],
             [
               h.h2([h.Class('font-medium tracking-tight')], ['Singles']),
-              trackListView(catalog.singles, h),
+              trackListView(catalog.singles, context, h),
             ],
           ),
       // DOCK: Play all stays in thumb reach while the list scrolls (sticky).
@@ -383,13 +663,9 @@ const catalogView = (
               ),
             ],
             [
-              h.button(
-                [
-                  h.Type('button'),
-                  h.Class('key key-signal h-12 w-full text-sm'),
-                  h.OnClick(Message.ClickedPlayEverything()),
-                ],
-                ['▶ Play all'],
+              h.div(
+                [h.Class('flex gap-2')],
+                dockButtonsView(catalog, model.maybeLinkedSongId, h),
               ),
             ],
           ),
@@ -406,7 +682,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
   (model, { viewer, isPlayerActive }, h): Html =>
     asyncView(
       model.catalog,
-      catalog => catalogView(catalog, viewer, isPlayerActive, h),
+      catalog => catalogView(model, catalog, viewer, isPlayerActive, h),
       h,
     ),
 )

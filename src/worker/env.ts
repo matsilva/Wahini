@@ -1,6 +1,11 @@
 import { Context, Layer } from 'effect'
 
+interface AssetsBinding {
+  readonly fetch: (request: Request) => Promise<Response>
+}
+
 export interface WorkerEnv {
+  readonly ASSETS: AssetsBinding
   readonly DB: D1Database
   readonly AUDIO: R2Bucket
   readonly ARTIST_USERNAME: string

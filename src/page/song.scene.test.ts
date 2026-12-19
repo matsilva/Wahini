@@ -17,6 +17,7 @@ import {
   Message,
   PrepareTakeFile,
   SaveTakeFile,
+  ShareSongLink,
   ShareTakeFile,
   init,
   update,
@@ -127,6 +128,61 @@ describe('song page downloads', () => {
       expect(text('Preparing TK 03…')).toExist(),
       Command.resolve(PrepareTakeFile, prepared(false)),
       expect(text('Night Drive - TK 03 (slow).wav')).toExist(),
+    )
+  })
+})
+
+const withStatus = (status: SongDetail['song']['status']) =>
+  update(
+    init(songId).model,
+    Message.SucceededLoadSong({
+      detail: { ...detail, song: { ...detail.song, status } },
+    }),
+  ).model
+
+describe('song page share link', () => {
+  test('a private song has no link to share', () => {
+    scene(
+      { update, view: songView },
+      given(loaded),
+      expect(role('button', { name: 'Share Night Drive' })).toBeAbsent(),
+    )
+  })
+
+  test('a released song copies its public link', () => {
+    scene(
+      { update, view: songView },
+      given(withStatus('Released')),
+      click(role('button', { name: 'Share Night Drive' })),
+      expect(text('Sharing…')).toExist(),
+      Command.resolve(
+        ShareSongLink,
+        Message.CompletedShareSongLink({ outcome: 'Copied' }),
+      ),
+      expect(text('✓ Copied')).toExist(),
+      expect(
+        text('Link copied. It opens this song on your public page.'),
+      ).toExist(),
+    )
+  })
+
+  test('a failed copy shows the link to copy by hand', () => {
+    scene(
+      { update, view: songView },
+      given(withStatus('Shadow')),
+      click(role('button', { name: 'Share Night Drive' })),
+      Command.resolve(
+        ShareSongLink,
+        Message.FailedShareSongLink({
+          reason:
+            'Couldn’t copy the link. Here it is: https://example.com/listen/song-1',
+        }),
+      ),
+      expect(
+        text(
+          'Couldn’t copy the link. Here it is: https://example.com/listen/song-1',
+        ),
+      ).toExist(),
     )
   })
 })

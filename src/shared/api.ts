@@ -269,3 +269,12 @@ export const takeAudioPath = (takeId: TakeId): string =>
 export const mcpPath = '/mcp'
 export const openApiPath = '/api/openapi.json'
 export const llmsTxtPath = '/llms.txt'
+
+// SONG LINKS
+// NOTE: The link to one song on the public page. The Worker serves it with
+// link preview tags, and the app opens the public page on that song.
+
+export const songPagePrefix = '/listen/'
+
+export const songPagePath = (songId: SongId): string =>
+  `${songPagePrefix}${encodeURIComponent(songId)}`

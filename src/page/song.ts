@@ -13,6 +13,12 @@ import { describeFailure, readAudioDuration, uploadTake, withApi } from '../api'
 import * as Deck from '../deck'
 import { Track } from '../player'
 import { captureRouter, libraryRouter } from '../route'
+import {
+  LinkShare,
+  ShareLinkOutcome,
+  linkShareAfter,
+  shareSongLink,
+} from '../shareLink'
 import { SongChanges } from '../shared/api'
 import {
   Album,
@@ -108,6 +114,7 @@ export const Model = Schema.Struct({
   isEditingLyrics: Schema.Boolean,
   pendingDelete: PendingDelete,
   takeDownload: TakeDownload,
+  linkShare: LinkShare,
   maybeError: Schema.Option(Schema.String),
   albumMenu: Listbox.Model,
   releaseMenu: Listbox.Model,
@@ -149,6 +156,9 @@ export const Message = defineMessageUnion({
   CompletedSaveTakeFile: {},
   CompletedShareTakeFile: {},
   FailedShareTakeFile: { reason: Schema.String },
+  ClickedShareSong: {},
+  CompletedShareSongLink: { outcome: ShareLinkOutcome },
+  FailedShareSongLink: { reason: Schema.String },
   ClickedDeleteSong: {},
   ClickedConfirmDelete: {},
   ClickedCancelDelete: {},
@@ -377,6 +387,18 @@ const SaveLyrics = Command.define('SaveLyrics', {
 
 // INIT
 
+export const ShareSongLink = Command.define('ShareSongLink', {
+  args: { songId: SongId, title: Schema.String },
+  messages: [Message.CompletedShareSongLink, Message.FailedShareSongLink],
+  execute: ({ songId, title }) =>
+    shareSongLink(songId, title).pipe(
+      Effect.map(outcome => Message.CompletedShareSongLink({ outcome })),
+      Effect.catch(error =>
+        Effect.succeed(Message.FailedShareSongLink({ reason: error.message })),
+      ),
+    ),
+})
+
 export const init = (songId: SongId): Update.Return<Model, Message> => ({
   model: {
     songId,
@@ -391,6 +413,7 @@ export const init = (songId: SongId): Update.Return<Model, Message> => ({
     isEditingLyrics: false,
     pendingDelete: PendingDelete.None(),
     takeDownload: TakeDownload.Idle(),
+    linkShare: LinkShare.Idle(),
     maybeError: Option.none(),
     albumMenu: Listbox.init({ id: 'song-album' }),
     releaseMenu: Listbox.init({ id: 'song-release' }),
@@ -867,6 +890,28 @@ export const update = (model: Model, message: Message): UpdateReturn =>
 
     CompletedFocusLyrics: () => ({ model }),
 
+    ClickedShareSong: () =>
+      model.linkShare._tag === 'Sharing'
+        ? { model }
+        : Option.match(AsyncData.getData(model.detail), {
+            onNone: () => ({ model }),
+            onSome: ({ song }) => ({
+              model: modifyFields(model, {
+                linkShare: () => LinkShare.Sharing(),
+              }),
+              commands: [ShareSongLink({ songId: song.id, title: song.title })],
+            }),
+          }),
+    CompletedShareSongLink: ({ outcome }) => ({
+      model: modifyFields(model, {
+        linkShare: () => linkShareAfter(outcome),
+      }),
+    }),
+    FailedShareSongLink: ({ reason }) => ({
+      model: modifyFields(model, {
+        linkShare: () => LinkShare.Failed({ reason }),
+      }),
+    }),
     ClickedDismissError: () => ({
       model: modifyFields(model, { maybeError: () => Option.none() }),
     }),
@@ -1196,6 +1241,55 @@ const confirmView = (prompt: string, h: HtmlBuilder<Message>): Html =>
     ],
   )
 
+// NOTE: A private song's link would only say it isn't out, so the button
+// shows once the song is listed publicly.
+const shareSongButtonView = (
+  linkShare: LinkShare,
+  song: Song,
+  h: HtmlBuilder<Message>,
+): Html =>
+  song.status === 'Private'
+    ? h.empty
+    : h.button(
+        [
+          h.Type('button'),
+          h.Class(
+            `${lcdButton} shrink-0 disabled:opacity-50 ${linkShare._tag === 'Copied' ? 'text-signal' : ''}`,
+          ),
+          h.AriaLabel(`Share ${song.title}`),
+          h.Title('Share a link to this song on your public page'),
+          h.Disabled(linkShare._tag === 'Sharing'),
+          h.OnClick(Message.ClickedShareSong()),
+        ],
+        [
+          LinkShare.match(linkShare, {
+            Idle: () => '↗ Share',
+            Sharing: () => 'Sharing…',
+            Copied: () => '✓ Copied',
+            Failed: () => '↗ Share',
+          }),
+        ],
+      )
+
+const shareSongStatusView = (
+  linkShare: LinkShare,
+  h: HtmlBuilder<Message>,
+): Html =>
+  LinkShare.match(linkShare, {
+    Idle: () => h.empty,
+    Sharing: () => h.empty,
+    Copied: () =>
+      h.p(
+        [h.Role('status'), h.Class('text-xs text-lcd-dim')],
+        ['Link copied. It opens this song on your public page.'],
+      ),
+    Failed: ({ reason }) =>
+      h.p(
+        [h.Role('alert'), h.Class('text-xs break-all text-signal')],
+        [reason],
+      ),
+  })
+
 const displayView = (
   model: Model,
   detail: SongDetail,
@@ -1204,11 +1298,21 @@ const displayView = (
   h.header(
     [h.Class('lcd flex flex-col gap-3 p-4')],
     [
-      titleView(model, detail.song, h),
+      h.div(
+        [h.Class('flex items-start justify-between gap-3')],
+        [
+          h.div(
+            [h.Class('min-w-0 flex-1')],
+            [titleView(model, detail.song, h)],
+          ),
+          shareSongButtonView(model.linkShare, detail.song, h),
+        ],
+      ),
       h.div(
         [h.Class('flex min-w-0 items-center gap-2')],
         [releaseView(model, detail.song, h), albumView(model, detail, h)],
       ),
+      shareSongStatusView(model.linkShare, h),
     ],
   )
 

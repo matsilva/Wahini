@@ -35,7 +35,7 @@ import {
   streamRouter,
   urlToAppRoute,
 } from './route'
-import { Viewer, formatDuration } from './shared/domain'
+import { type SongId, Viewer, formatDuration } from './shared/domain'
 
 export { AppRoute } from './route'
 
@@ -166,11 +166,7 @@ const enterPage = <ChildModel, ChildMessage>(
 
 const enterDeck = (
   model: Model,
-  maybeSongId: Option.Option<
-    (typeof AppRoute.Capture.Type)['maybeSongId'] extends Option.Option<infer A>
-      ? A
-      : never
-  >,
+  maybeSongId: Option.Option<SongId>,
 ): UpdateReturn => {
   const deckEntry = Deck.informRouteEntered(model.deck, maybeSongId)
   return {
@@ -183,10 +179,13 @@ const enterDeck = (
   }
 }
 
-const enterStream = (model: Model): UpdateReturn =>
+const enterStream = (
+  model: Model,
+  maybeLinkedSongId: Option.Option<SongId>,
+): UpdateReturn =>
   enterPage(
     model,
-    Stream_.init(),
+    Stream_.init(maybeLinkedSongId),
     page => Page.Stream({ page }),
     message => Message.GotStreamMessage({ message }),
   )
@@ -208,7 +207,9 @@ const enterRoute = (model: Model, route: AppRoute): UpdateReturn => {
 
   return AppRoute.match<UpdateReturn>(route, {
     Home: () =>
-      isArtist(routed) ? enterDeck(routed, Option.none()) : enterStream(routed),
+      isArtist(routed)
+        ? enterDeck(routed, Option.none())
+        : enterStream(routed, Option.none()),
     Capture: ({ maybeSongId }) => enterDeck(routed, maybeSongId),
     Library: () =>
       enterPage(
@@ -224,7 +225,8 @@ const enterRoute = (model: Model, route: AppRoute): UpdateReturn => {
         page => Page.Song({ page }),
         message => Message.GotSongMessage({ message }),
       ),
-    Stream: () => enterStream(routed),
+    Stream: () => enterStream(routed, Option.none()),
+    Listen: ({ songId }) => enterStream(routed, Option.some(songId)),
     SignIn: () =>
       isArtist(routed) || isFan
         ? redirectTo(routed, homeRouter())
@@ -660,7 +662,12 @@ const navView = (model: Model, h: HtmlBuilder<Message>): Html => {
             route._tag === 'Library' || route._tag === 'Song',
             h,
           ),
-          navLink('Public', streamRouter(), route._tag === 'Stream', h),
+          navLink(
+            'Public',
+            streamRouter(),
+            route._tag === 'Stream' || route._tag === 'Listen',
+            h,
+          ),
           navLink('Setup', settingsRouter(), route._tag === 'Settings', h),
         ],
         Fan: ({ fullName }) => [
@@ -833,6 +840,14 @@ const routeTitle = (model: Model): string =>
         : 'Song',
     ),
     Match.tag('Stream', () => 'Listen'),
+    Match.tag('Listen', () =>
+      model.page._tag === 'Stream'
+        ? Option.getOrElse(
+            Stream_.linkedSongTitle(model.page.page),
+            () => 'Listen',
+          )
+        : 'Listen',
+    ),
     Match.tag('SignIn', () => 'Sign in'),
     Match.tag('Join', () => 'Become a fan'),
     Match.tag('Settings', () => 'Settings'),

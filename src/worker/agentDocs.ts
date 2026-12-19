@@ -10,6 +10,7 @@ import {
   llmsTxtPath,
   mcpPath,
   openApiPath,
+  songPagePrefix,
   takeUploadPath,
 } from '../shared/api'
 import { SESSION_COOKIE } from './auth'
@@ -221,6 +222,11 @@ export const llmsTxt = (origin: string) => `# Audetic Takes
 - Upload: \`POST ${origin}${takeUploadPath}?songId=<id>\` (or \`?title=<new song title>\`; optional \`label\`, \`durationMs\`, \`source=Recording|Upload\`) with the raw file as the body and an \`audio/*\` Content-Type, at most ${MAX_UPLOAD_MB} MB. Returns 201 \`{ song, take }\`.
 - Download: \`GET ${origin}/api/takes/<takeId>/audio\` with the bearer key; supports Range requests. Add \`?download\` to receive it as a file named \`Song Title - TK 03 (label).ext\` in the take's original format. The MCP tool get_take_audio_link returns a signed \`url\` and \`downloadUrl\` that work without a key for one hour.
 - MCP tools add_take_from_url and add_take_from_base64 (up to 10 MB) add takes without a raw upload.
+
+## Sharing
+
+- Public page: ${origin}/ lists every Released and Shadow song.
+- Song link: \`${origin}${songPagePrefix}<songId>\` opens the public page on one song, ready to play, with link preview tags (title, artist) for messages and social apps. Released songs with a primary take can be played there; Shadow songs show as coming soon; Private songs are not shown and their link names nothing. The MCP tool get_song_link returns a song's link and what it shows.
 `
 
 const requestOrigin = Effect.map(HttpServerRequest.HttpServerRequest, request =>

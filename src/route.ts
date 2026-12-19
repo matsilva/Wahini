@@ -10,6 +10,7 @@ export const AppRoute = defineRouteUnion({
   Library: {},
   Song: { songId: SongId },
   Stream: {},
+  Listen: { songId: SongId },
   SignIn: {},
   Join: {},
   Settings: {},
@@ -43,6 +44,12 @@ export const streamRouter = pipe(
   Route.mapTo(AppRoute.Stream),
 )
 
+export const listenRouter = pipe(
+  literal('listen'),
+  slash(schemaSegment('songId', SongId)),
+  Route.mapTo(AppRoute.Listen),
+)
+
 export const signInRouter = pipe(
   literal('signin'),
   Route.mapTo(AppRoute.SignIn),
@@ -60,6 +67,7 @@ const routeParser = Route.oneOf(
   libraryRouter,
   captureRouter,
   streamRouter,
+  listenRouter,
   signInRouter,
   joinRouter,
   settingsRouter,
@@ -78,6 +86,7 @@ export const isArtistRoute = (route: AppRoute): boolean =>
     Library: () => true,
     Song: () => true,
     Stream: () => false,
+    Listen: () => false,
     SignIn: () => false,
     Join: () => false,
     Settings: () => true,

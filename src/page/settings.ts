@@ -7,8 +7,13 @@ import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, withApi } from '../api'
 import { appVersion, changelogUrl } from '../appVersion'
-import { PublicLinkOutcome, sharePublicPageLink } from '../publicPageLink'
 import { streamRouter } from '../route'
+import {
+  LinkShare,
+  ShareLinkOutcome,
+  linkShareAfter,
+  sharePublicPageLink,
+} from '../shareLink'
 import {
   Fan,
   MAX_COUNT_IN_SECONDS,
@@ -44,14 +49,6 @@ export const RecorderForm = defineTaggedUnion({
 })
 export type RecorderForm = typeof RecorderForm.Type
 
-export const PublicLink = defineTaggedUnion({
-  Idle: {},
-  Sharing: {},
-  Copied: {},
-  Failed: { reason: Schema.String },
-})
-export type PublicLink = typeof PublicLink.Type
-
 export const Section = Schema.Literals(['Profile', 'Capture', 'Fans', 'Agents'])
 export type Section = typeof Section.Type
 
@@ -69,7 +66,7 @@ export const Model = Schema.Struct({
   maybeSavedNotice: Schema.Option(Schema.String),
   recorder: RecorderForm,
   fans: FansData.schema,
-  publicLink: PublicLink,
+  publicLink: LinkShare,
   agentAccess: AgentAccess.Model,
 })
 export type Model = typeof Model.Type
@@ -93,7 +90,7 @@ export const Message = defineMessageUnion({
   SucceededLoadFans: { fans: Schema.Array(Fan) },
   FailedLoadFans: { reason: Schema.String },
   ClickedSharePublicPage: {},
-  CompletedSharePublicPage: { outcome: PublicLinkOutcome },
+  CompletedSharePublicPage: { outcome: ShareLinkOutcome },
   FailedSharePublicPage: { reason: Schema.String },
   GotAgentAccessMessage: { message: AgentAccess.Message },
 })
@@ -213,7 +210,7 @@ export const init = (): Update.Return<Model, Message> => {
       maybeSavedNotice: Option.none(),
       recorder: RecorderForm.Loading(),
       fans: FansData.Loading(),
-      publicLink: PublicLink.Idle(),
+      publicLink: LinkShare.Idle(),
       agentAccess: agentAccessInit.model,
     },
     commands: [
@@ -415,19 +412,18 @@ export const update = (model: Model, message: Message) =>
         ? { model }
         : {
             model: modifyFields(model, {
-              publicLink: () => PublicLink.Sharing(),
+              publicLink: () => LinkShare.Sharing(),
             }),
             commands: [SharePublicPage({ title: publicPageTitle(model) })],
           },
     CompletedSharePublicPage: ({ outcome }) => ({
       model: modifyFields(model, {
-        publicLink: () =>
-          outcome === 'Copied' ? PublicLink.Copied() : PublicLink.Idle(),
+        publicLink: () => linkShareAfter(outcome),
       }),
     }),
     FailedSharePublicPage: ({ reason }) => ({
       model: modifyFields(model, {
-        publicLink: () => PublicLink.Failed({ reason }),
+        publicLink: () => LinkShare.Failed({ reason }),
       }),
     }),
     GotAgentAccessMessage: ({ message: agentAccessMessage }) =>
@@ -660,7 +656,7 @@ const fanRowView = (fan: Fan, h: HtmlBuilder<Message>): Html =>
   )
 
 const sharePublicPageView = (
-  publicLink: PublicLink,
+  publicLink: LinkShare,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.div(
@@ -674,7 +670,7 @@ const sharePublicPageView = (
           h.OnClick(Message.ClickedSharePublicPage()),
         ],
         [
-          PublicLink.match(publicLink, {
+          LinkShare.match(publicLink, {
             Idle: () => 'Share your public page →',
             Sharing: () => 'Sharing…',
             Copied: () => 'Link copied ✓',
@@ -685,7 +681,7 @@ const sharePublicPageView = (
       h.p(
         [h.Role('status'), h.Class('text-center text-xs text-ink-soft')],
         [
-          PublicLink.match(publicLink, {
+          LinkShare.match(publicLink, {
             Idle: () => '',
             Sharing: () => '',
             Copied: () => 'Paste it anywhere to send fans your way.',
@@ -698,7 +694,7 @@ const sharePublicPageView = (
 
 const fansView = (
   fans: ReadonlyArray<Fan>,
-  publicLink: PublicLink,
+  publicLink: LinkShare,
   h: HtmlBuilder<Message>,
 ): Html =>
   Array.match(fans, {
