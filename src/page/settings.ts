@@ -7,6 +7,7 @@ import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, withApi } from '../api'
 import { appVersion, changelogUrl } from '../appVersion'
+import { PublicLinkOutcome, sharePublicPageLink } from '../publicPageLink'
 import { streamRouter } from '../route'
 import {
   Fan,
@@ -43,6 +44,14 @@ export const RecorderForm = defineTaggedUnion({
 })
 export type RecorderForm = typeof RecorderForm.Type
 
+export const PublicLink = defineTaggedUnion({
+  Idle: {},
+  Sharing: {},
+  Copied: {},
+  Failed: { reason: Schema.String },
+})
+export type PublicLink = typeof PublicLink.Type
+
 export const Section = Schema.Literals(['Profile', 'Capture', 'Fans', 'Agents'])
 export type Section = typeof Section.Type
 
@@ -60,6 +69,7 @@ export const Model = Schema.Struct({
   maybeSavedNotice: Schema.Option(Schema.String),
   recorder: RecorderForm,
   fans: FansData.schema,
+  publicLink: PublicLink,
   agentAccess: AgentAccess.Model,
 })
 export type Model = typeof Model.Type
@@ -82,6 +92,9 @@ export const Message = defineMessageUnion({
   FailedSaveRecorderSettings: { reason: Schema.String },
   SucceededLoadFans: { fans: Schema.Array(Fan) },
   FailedLoadFans: { reason: Schema.String },
+  ClickedSharePublicPage: {},
+  CompletedSharePublicPage: { outcome: PublicLinkOutcome },
+  FailedSharePublicPage: { reason: Schema.String },
   GotAgentAccessMessage: { message: AgentAccess.Message },
 })
 export type Message = typeof Message.Type
@@ -171,6 +184,20 @@ const LoadFans = Command.define('LoadFans', {
   ),
 })
 
+export const SharePublicPage = Command.define('SharePublicPage', {
+  args: { title: Schema.String },
+  messages: [Message.CompletedSharePublicPage, Message.FailedSharePublicPage],
+  execute: ({ title }) =>
+    sharePublicPageLink(title).pipe(
+      Effect.map(outcome => Message.CompletedSharePublicPage({ outcome })),
+      Effect.catch(error =>
+        Effect.succeed(
+          Message.FailedSharePublicPage({ reason: error.message }),
+        ),
+      ),
+    ),
+})
+
 // INIT
 
 const toGotAgentAccessMessage = (message: AgentAccess.Message): Message =>
@@ -186,6 +213,7 @@ export const init = (): Update.Return<Model, Message> => {
       maybeSavedNotice: Option.none(),
       recorder: RecorderForm.Loading(),
       fans: FansData.Loading(),
+      publicLink: PublicLink.Idle(),
       agentAccess: agentAccessInit.model,
     },
     commands: [
@@ -233,6 +261,12 @@ const foldAgentAccess = Update.foldChild({
     modifyFields(model, { agentAccess: () => nextAgentAccess }),
   toParentMessage: toGotAgentAccessMessage,
 })
+
+const publicPageTitle = (model: Model): string =>
+  Option.match(model.savedProfile, {
+    onNone: () => 'My public page',
+    onSome: ({ name }) => (name === '' ? 'My public page' : name),
+  })
 
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
@@ -374,6 +408,26 @@ export const update = (model: Model, message: Message) =>
     FailedLoadFans: ({ reason }) => ({
       model: modifyFields(model, {
         fans: () => FansData.Failure({ error: reason }),
+      }),
+    }),
+    ClickedSharePublicPage: () =>
+      model.publicLink._tag === 'Sharing'
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              publicLink: () => PublicLink.Sharing(),
+            }),
+            commands: [SharePublicPage({ title: publicPageTitle(model) })],
+          },
+    CompletedSharePublicPage: ({ outcome }) => ({
+      model: modifyFields(model, {
+        publicLink: () =>
+          outcome === 'Copied' ? PublicLink.Copied() : PublicLink.Idle(),
+      }),
+    }),
+    FailedSharePublicPage: ({ reason }) => ({
+      model: modifyFields(model, {
+        publicLink: () => PublicLink.Failed({ reason }),
       }),
     }),
     GotAgentAccessMessage: ({ message: agentAccessMessage }) =>
@@ -605,17 +659,55 @@ const fanRowView = (fan: Fan, h: HtmlBuilder<Message>): Html =>
     ],
   )
 
-const fansView = (fans: ReadonlyArray<Fan>, h: HtmlBuilder<Message>): Html =>
+const sharePublicPageView = (
+  publicLink: PublicLink,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [h.Class('flex flex-col items-center gap-2')],
+    [
+      h.button(
+        [
+          h.Type('button'),
+          h.Class('key'),
+          h.Disabled(publicLink._tag === 'Sharing'),
+          h.OnClick(Message.ClickedSharePublicPage()),
+        ],
+        [
+          PublicLink.match(publicLink, {
+            Idle: () => 'Share your public page →',
+            Sharing: () => 'Sharing…',
+            Copied: () => 'Link copied ✓',
+            Failed: () => 'Share your public page →',
+          }),
+        ],
+      ),
+      h.p(
+        [h.Role('status'), h.Class('text-center text-xs text-ink-soft')],
+        [
+          PublicLink.match(publicLink, {
+            Idle: () => '',
+            Sharing: () => '',
+            Copied: () => 'Paste it anywhere to send fans your way.',
+            Failed: ({ reason }) => reason,
+          }),
+        ],
+      ),
+    ],
+  )
+
+const fansView = (
+  fans: ReadonlyArray<Fan>,
+  publicLink: PublicLink,
+  h: HtmlBuilder<Message>,
+): Html =>
   Array.match(fans, {
     onEmpty: () =>
       h.div(
         [h.Class('panel flex flex-col items-center gap-3 px-4 py-12')],
         [
           h.p([h.Class('label')], ['No fans yet']),
-          h.a(
-            [h.Href(streamRouter()), h.Class('key')],
-            ['Share your public page →'],
-          ),
+          sharePublicPageView(publicLink, h),
         ],
       ),
     onNonEmpty: nonEmptyFans =>
@@ -768,7 +860,11 @@ export const view = Submodel.defineView<Model, Message>((model, h): Html =>
         : model.section === 'Capture'
           ? recorderView(model, h)
           : model.section === 'Fans'
-            ? asyncView(model.fans, fans => fansView(fans, h), h)
+            ? asyncView(
+                model.fans,
+                fans => fansView(fans, model.publicLink, h),
+                h,
+              )
             : h.submodel({
                 slotId: 'agent-access',
                 model: model.agentAccess,

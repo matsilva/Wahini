@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The darker accent color and the record and accent button shading now follow the accent color, so changing one color recolors them all.
+- **Share your public page** (under **Setup → Fans**) now hands out your link instead of opening the page. On a computer it copies the link so you can paste it anywhere. On a phone it opens the share sheet, so you can send it in a message or post it to an app.
 
 ## [0.1.0] - 2026-12-11
 

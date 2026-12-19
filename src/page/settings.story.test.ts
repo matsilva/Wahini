@@ -15,8 +15,10 @@ import { MAX_COUNT_IN_SECONDS } from '../shared/domain'
 import {
   Message,
   OutMessage,
+  PublicLink,
   RecorderForm,
   SaveRecorderSettings,
+  SharePublicPage,
   init,
   update,
 } from './settings'
@@ -93,6 +95,69 @@ describe('setup count-in', () => {
       update,
       given(withCountIn(0)),
       message(Message.SelectedCountIn({ seconds: -1 })),
+      Command.expectNone(),
+    )
+  })
+})
+
+describe('setup share public page', () => {
+  test('copying the link says so', () => {
+    story(
+      update,
+      given(init().model),
+      message(Message.ClickedSharePublicPage()),
+      model(sharing => {
+        expect(sharing.publicLink).toEqual(PublicLink.Sharing())
+      }),
+      Command.resolve(
+        SharePublicPage,
+        Message.CompletedSharePublicPage({ outcome: 'Copied' }),
+      ),
+      model(copied => {
+        expect(copied.publicLink).toEqual(PublicLink.Copied())
+      }),
+    )
+  })
+
+  test('sharing or closing the share sheet goes back to the button', () => {
+    story(
+      update,
+      given(init().model),
+      message(Message.ClickedSharePublicPage()),
+      Command.resolve(
+        SharePublicPage,
+        Message.CompletedSharePublicPage({ outcome: 'Cancelled' }),
+      ),
+      model(cancelled => {
+        expect(cancelled.publicLink).toEqual(PublicLink.Idle())
+      }),
+    )
+  })
+
+  test('a failed copy explains itself', () => {
+    story(
+      update,
+      given(init().model),
+      message(Message.ClickedSharePublicPage()),
+      Command.resolve(
+        SharePublicPage,
+        Message.FailedSharePublicPage({ reason: 'Couldn’t copy the link.' }),
+      ),
+      model(failed => {
+        expect(failed.publicLink).toEqual(
+          PublicLink.Failed({ reason: 'Couldn’t copy the link.' }),
+        )
+      }),
+    )
+  })
+
+  test('a second click while sharing does nothing', () => {
+    story(
+      update,
+      given(
+        modifyFields(init().model, { publicLink: () => PublicLink.Sharing() }),
+      ),
+      message(Message.ClickedSharePublicPage()),
       Command.expectNone(),
     )
   })
