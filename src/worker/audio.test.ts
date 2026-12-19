@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseRange } from './audio'
+import { attachmentDisposition, parseRange } from './audio'
 
 const size = 1_000
 
@@ -39,5 +39,19 @@ describe('audio byte ranges', () => {
     expect(parseRange('bytes=1000-', size)).toEqual({ _tag: 'Unsatisfiable' })
     expect(parseRange('bytes=-0', size)).toEqual({ _tag: 'Unsatisfiable' })
     expect(parseRange('bytes=0-', 0)).toEqual({ _tag: 'Unsatisfiable' })
+  })
+})
+
+describe('audio downloads', () => {
+  it('names the file for old and new clients alike', () => {
+    expect(attachmentDisposition('Ghosts - TK 03.wav')).toBe(
+      `attachment; filename="Ghosts - TK 03.wav"; filename*=UTF-8''Ghosts%20-%20TK%2003.wav`,
+    )
+    expect(attachmentDisposition('Café (live) - TK 01.m4a')).toBe(
+      `attachment; filename="Cafe (live) - TK 01.m4a"; filename*=UTF-8''Caf%C3%A9%20%28live%29%20-%20TK%2001.m4a`,
+    )
+    expect(attachmentDisposition('夜 - TK 01.m4a')).toBe(
+      `attachment; filename="- TK 01.m4a"; filename*=UTF-8''%E5%A4%9C%20-%20TK%2001.m4a`,
+    )
   })
 })

@@ -39,6 +39,7 @@ import {
   TakeId,
   TakeSource,
 } from '../shared/domain'
+import { fileExtension, takeFileName } from '../shared/takeFile'
 import { AUDIO_LINK_TTL, signedAudioLink } from './audioLinks'
 import { authenticateAgentKey, bearerToken } from './auth'
 import { fromBase64Url } from './crypto'
@@ -215,6 +216,11 @@ const AudioLinkResult = Schema.Struct({
   takeId: TakeId,
   songId: SongId,
   url: Schema.String,
+  downloadUrl: Schema.String.annotate({
+    description:
+      'The same audio served as a file download named `fileName`, for handing to a person.',
+  }),
+  fileName: Schema.String,
   expiresAt: Schema.Number,
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
@@ -434,7 +440,7 @@ const AddTakeFromBase64 = artistTool(
 const GetTakeAudioLink = artistTool(
   'get_take_audio_link',
   {
-    description: `Get a URL to download or play a take's audio. The URL needs no Authorization header and expires after ${Duration.toHours(AUDIO_LINK_TTL)} hour; it supports HTTP range requests.`,
+    description: `Get a URL to play a take's audio and a \`downloadUrl\` that saves it as a file named "Song Title - TK 03 (label).ext". The URLs need no Authorization header and expire after ${Duration.toHours(AUDIO_LINK_TTL)} hour; they support HTTP range requests. The audio is the take's original format (often WebM/Opus for browser recordings, which phone and social apps may not import; the Audetic Takes app converts those to WAV when the artist downloads from the song page).`,
     parameters: Schema.Struct({ takeId: takeIdField }),
     success: AudioLinkResult,
   },
@@ -887,12 +893,21 @@ const ArtistToolHandlers = ArtistTools.toLayer({
   get_take_audio_link: ({ takeId }) =>
     asTool(
       Effect.gen(function* () {
-        const { take } = yield* Studio.findTake(takeId)
+        const { song, take } = yield* Studio.findTake(takeId)
         const link = yield* signedAudioLink(yield* requestOrigin, take.id)
         return {
           takeId: take.id,
           songId: take.songId,
           url: link.url,
+          downloadUrl: `${link.url}&download`,
+          fileName: takeFileName(
+            {
+              songTitle: song.title,
+              takeNumber: take.number,
+              maybeLabel: take.maybeLabel,
+            },
+            fileExtension(take.mimeType),
+          ),
           expiresAt: link.expiresAt,
           mimeType: take.mimeType,
           sizeBytes: take.sizeBytes,

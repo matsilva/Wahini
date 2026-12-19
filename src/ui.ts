@@ -60,6 +60,11 @@ export const formatDateTime = (epochMs: number): string =>
     minute: '2-digit',
   }).format(epochMs)
 
+export const formatFileSize = (bytes: number): string =>
+  bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+    : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+
 export const indexLabel = (index: number): string =>
   String(index + 1).padStart(2, '0')
 

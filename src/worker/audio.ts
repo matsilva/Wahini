@@ -3,6 +3,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 
 import { UploadedTake, takeUploadPath } from '../shared/api'
 import { SongId, TakeId, TakeSource } from '../shared/domain'
+import { fileExtension, takeFileName } from '../shared/takeFile'
 import { isValidAudioLink } from './audioLinks'
 import { isArtist, requireArtist } from './auth'
 import { Env } from './env'
@@ -105,6 +106,24 @@ export const parseRange = (
   return { _tag: 'Partial', offset: start, length: end - start + 1 }
 }
 
+// NOTE: `filename` is an ASCII fallback for old clients; `filename*` carries
+// the real UTF-8 name (RFC 6266).
+export const attachmentDisposition = (fileName: string): string => {
+  const asciiName = fileName
+    .normalize('NFKD')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/["\\]/g, '')
+    .trim()
+  const encodedName = encodeURIComponent(fileName).replace(
+    /['()*]/g,
+    character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  )
+  return `attachment; filename="${asciiName === '' ? 'take' : asciiName}"; filename*=UTF-8''${encodedName}`
+}
+
+const wantsDownload = (url: string): boolean =>
+  new URL(url, 'http://localhost').searchParams.has('download')
+
 const SignedLinkQuery = Schema.Struct({
   expires: Schema.String,
   signature: Schema.String,
@@ -181,6 +200,21 @@ const streamTake = Effect.gen(function* () {
       : 'public, max-age=300',
     etag: object.httpEtag,
   })
+  if (wantsDownload(request.url)) {
+    headers.set(
+      'content-disposition',
+      attachmentDisposition(
+        takeFileName(
+          {
+            songTitle: song.title,
+            takeNumber: take.number,
+            maybeLabel: take.maybeLabel,
+          },
+          fileExtension(take.mimeType),
+        ),
+      ),
+    )
+  }
   if (range._tag === 'Partial') {
     headers.set('content-length', `${range.length}`)
     headers.set(

@@ -112,12 +112,18 @@ const audioPaths = {
       operationId: 'audio.takeAudio',
       summary: "Stream a take's audio",
       description:
-        'Returns the audio bytes with HTTP range support (206 for Range requests). The artist can fetch any take; the public only the primary take of a Released song. A signed link from the MCP tool get_take_audio_link (`expires` and `signature` query parameters) works without credentials until it expires.',
+        'Returns the audio bytes with HTTP range support (206 for Range requests). The artist can fetch any take; the public only the primary take of a Released song. A signed link from the MCP tool get_take_audio_link (`expires` and `signature` query parameters) works without credentials until it expires. Add `download` to the query to get the file as an attachment named "Song Title - TK 03 (label).ext". The bytes are always the take\'s original format.',
       security: [...ARTIST_SECURITY, {}],
       parameters: [
         takeIdParameter,
         { name: 'expires', in: 'query', schema: { type: 'string' } },
         { name: 'signature', in: 'query', schema: { type: 'string' } },
+        {
+          name: 'download',
+          in: 'query',
+          description: 'Present to send the audio as a named file download.',
+          schema: { type: 'string' },
+        },
         { name: 'Range', in: 'header', schema: { type: 'string' } },
       ],
       responses: {
@@ -212,7 +218,7 @@ export const llmsTxt = (origin: string) => `# Audetic Takes
 ## Audio
 
 - Upload: \`POST ${origin}${takeUploadPath}?songId=<id>\` (or \`?title=<new song title>\`; optional \`label\`, \`durationMs\`, \`source=Recording|Upload\`) with the raw file as the body and an \`audio/*\` Content-Type, at most ${MAX_UPLOAD_MB} MB. Returns 201 \`{ song, take }\`.
-- Download: \`GET ${origin}/api/takes/<takeId>/audio\` with the bearer key; supports Range requests. The MCP tool get_take_audio_link returns a signed URL that works without a key for one hour.
+- Download: \`GET ${origin}/api/takes/<takeId>/audio\` with the bearer key; supports Range requests. Add \`?download\` to receive it as a file named \`Song Title - TK 03 (label).ext\` in the take's original format. The MCP tool get_take_audio_link returns a signed \`url\` and \`downloadUrl\` that work without a key for one hour.
 - MCP tools add_take_from_url and add_take_from_base64 (up to 10 MB) add takes without a raw upload.
 `
 

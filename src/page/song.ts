@@ -29,7 +29,19 @@ import {
   formatTakeNumber,
   releaseStatuses,
 } from '../shared/domain'
-import { asyncView, dockView, formatDateTime, releaseStatusLabel } from '../ui'
+import {
+  canShareFile,
+  prepareTakeFile,
+  saveFile,
+  shareFile,
+} from '../takeDownload'
+import {
+  asyncView,
+  dockView,
+  formatDateTime,
+  formatFileSize,
+  releaseStatusLabel,
+} from '../ui'
 import { takeTrack } from './library'
 
 // MODEL
@@ -61,6 +73,22 @@ export const LyricsSave = defineTaggedUnion({
   Failed: { reason: Schema.String },
 })
 
+// A take on its way out as a file: fetched (and converted to WAV when its
+// format would not import into phone and social apps), then saved or shared
+// with the artist's own tap so phones allow it.
+export const TakeDownload = defineTaggedUnion({
+  Idle: {},
+  Preparing: { takeId: TakeId },
+  Ready: {
+    takeId: TakeId,
+    file: Schema.instanceOf(File),
+    maybeNote: Schema.Option(Schema.String),
+    canShare: Schema.Boolean,
+  },
+  Failed: { takeId: TakeId, reason: Schema.String },
+})
+export type TakeDownload = typeof TakeDownload.Type
+
 export const PendingDelete = defineTaggedUnion({
   None: {},
   Take: { takeId: TakeId },
@@ -79,6 +107,7 @@ export const Model = Schema.Struct({
   maybeViewedVersionId: Schema.Option(LyricVersionId),
   isEditingLyrics: Schema.Boolean,
   pendingDelete: PendingDelete,
+  takeDownload: TakeDownload,
   maybeError: Schema.Option(Schema.String),
   albumMenu: Listbox.Model,
   releaseMenu: Listbox.Model,
@@ -106,6 +135,20 @@ export const Message = defineMessageUnion({
   ClickedPlayAll: {},
   ChangedTakeLabel: { takeId: TakeId, value: Schema.String },
   ClickedDeleteTake: { takeId: TakeId },
+  ClickedDownloadTake: { takeId: TakeId },
+  SucceededPrepareTakeFile: {
+    takeId: TakeId,
+    file: Schema.instanceOf(File),
+    maybeNote: Schema.Option(Schema.String),
+    canShare: Schema.Boolean,
+  },
+  FailedPrepareTakeFile: { takeId: TakeId, reason: Schema.String },
+  ClickedSaveTakeFile: {},
+  ClickedShareTakeFile: {},
+  ClickedCloseTakeFile: {},
+  CompletedSaveTakeFile: {},
+  CompletedShareTakeFile: {},
+  FailedShareTakeFile: { reason: Schema.String },
   ClickedDeleteSong: {},
   ClickedConfirmDelete: {},
   ClickedCancelDelete: {},
@@ -267,6 +310,55 @@ const UploadFile = Command.define('UploadFile', {
     ),
 })
 
+export const PrepareTakeFile = Command.define('PrepareTakeFile', {
+  args: {
+    takeId: TakeId,
+    mimeType: Schema.String,
+    songTitle: Schema.String,
+    takeNumber: Schema.Number,
+    maybeLabel: Schema.Option(Schema.String),
+  },
+  messages: [Message.SucceededPrepareTakeFile, Message.FailedPrepareTakeFile],
+  execute: request =>
+    prepareTakeFile(request).pipe(
+      Effect.map(({ file, maybeNote }) =>
+        Message.SucceededPrepareTakeFile({
+          takeId: request.takeId,
+          file,
+          maybeNote,
+          canShare: canShareFile(file),
+        }),
+      ),
+      Effect.catch(error =>
+        Effect.succeed(
+          Message.FailedPrepareTakeFile({
+            takeId: request.takeId,
+            reason: error.message,
+          }),
+        ),
+      ),
+    ),
+})
+
+export const SaveTakeFile = Command.define('SaveTakeFile', {
+  args: { file: Schema.instanceOf(File) },
+  messages: [Message.CompletedSaveTakeFile],
+  execute: ({ file }) =>
+    saveFile(file).pipe(Effect.as(Message.CompletedSaveTakeFile())),
+})
+
+export const ShareTakeFile = Command.define('ShareTakeFile', {
+  args: { file: Schema.instanceOf(File) },
+  messages: [Message.CompletedShareTakeFile, Message.FailedShareTakeFile],
+  execute: ({ file }) =>
+    shareFile(file).pipe(
+      Effect.as(Message.CompletedShareTakeFile()),
+      Effect.catch(error =>
+        Effect.succeed(Message.FailedShareTakeFile({ reason: error.message })),
+      ),
+    ),
+})
+
 const SaveLyrics = Command.define('SaveLyrics', {
   args: { songId: SongId, body: Schema.String },
   messages: [Message.SucceededSaveLyrics, Message.FailedSaveLyrics],
@@ -298,6 +390,7 @@ export const init = (songId: SongId): Update.Return<Model, Message> => ({
     maybeViewedVersionId: Option.none(),
     isEditingLyrics: false,
     pendingDelete: PendingDelete.None(),
+    takeDownload: TakeDownload.Idle(),
     maybeError: Option.none(),
     albumMenu: Listbox.init({ id: 'song-album' }),
     releaseMenu: Listbox.init({ id: 'song-release' }),
@@ -368,6 +461,53 @@ const playFrom = (
           }
     },
   })
+
+const isDownloadFor = (download: TakeDownload, takeId: TakeId): boolean =>
+  download._tag !== 'Idle' && download.takeId === takeId
+
+// Tapping a take's download key again closes its ready file, waits out one
+// being prepared, and retries one that failed.
+const downloadTake = (model: Model, takeId: TakeId): UpdateReturn => {
+  if (
+    model.takeDownload._tag === 'Preparing' &&
+    model.takeDownload.takeId === takeId
+  ) {
+    return { model }
+  }
+  if (
+    model.takeDownload._tag === 'Ready' &&
+    model.takeDownload.takeId === takeId
+  ) {
+    return {
+      model: modifyFields(model, { takeDownload: () => TakeDownload.Idle() }),
+    }
+  }
+  return Option.match(
+    Option.flatMap(AsyncData.getData(model.detail), detail =>
+      Option.map(
+        Array.findFirst(detail.takes, take => take.id === takeId),
+        take => ({ song: detail.song, take }),
+      ),
+    ),
+    {
+      onNone: () => ({ model }),
+      onSome: ({ song, take }) => ({
+        model: modifyFields(model, {
+          takeDownload: () => TakeDownload.Preparing({ takeId }),
+        }),
+        commands: [
+          PrepareTakeFile({
+            takeId,
+            mimeType: take.mimeType,
+            songTitle: song.title,
+            takeNumber: take.number,
+            maybeLabel: take.maybeLabel,
+          }),
+        ],
+      }),
+    },
+  )
+}
 
 const viewedVersion = (model: Model): Option.Option<LyricVersion> =>
   Option.flatMap(model.maybeViewedVersionId, versionId =>
@@ -568,6 +708,52 @@ export const update = (model: Model, message: Message): UpdateReturn =>
       model: modifyFields(model, { pendingDelete: () => PendingDelete.Song() }),
     }),
 
+    ClickedDownloadTake: ({ takeId }) => downloadTake(model, takeId),
+
+    SucceededPrepareTakeFile: ({ takeId, file, maybeNote, canShare }) =>
+      model.takeDownload._tag === 'Preparing' &&
+      model.takeDownload.takeId === takeId
+        ? {
+            model: modifyFields(model, {
+              takeDownload: () =>
+                TakeDownload.Ready({ takeId, file, maybeNote, canShare }),
+            }),
+          }
+        : { model },
+
+    FailedPrepareTakeFile: ({ takeId, reason }) =>
+      model.takeDownload._tag === 'Preparing' &&
+      model.takeDownload.takeId === takeId
+        ? {
+            model: modifyFields(model, {
+              takeDownload: () => TakeDownload.Failed({ takeId, reason }),
+            }),
+          }
+        : { model },
+
+    ClickedSaveTakeFile: () =>
+      model.takeDownload._tag === 'Ready'
+        ? { model, commands: [SaveTakeFile({ file: model.takeDownload.file })] }
+        : { model },
+
+    ClickedShareTakeFile: () =>
+      model.takeDownload._tag === 'Ready'
+        ? {
+            model,
+            commands: [ShareTakeFile({ file: model.takeDownload.file })],
+          }
+        : { model },
+
+    ClickedCloseTakeFile: () => ({
+      model: modifyFields(model, { takeDownload: () => TakeDownload.Idle() }),
+    }),
+
+    CompletedSaveTakeFile: () => ({ model }),
+
+    CompletedShareTakeFile: () => ({ model }),
+
+    FailedShareTakeFile: ({ reason }) => ({ model: withError(model, reason) }),
+
     ClickedConfirmDelete: () => {
       const cleared = modifyFields(model, {
         pendingDelete: () => PendingDelete.None(),
@@ -704,8 +890,10 @@ export const update = (model: Model, message: Message): UpdateReturn =>
       })),
     }),
 
-    SucceededDeleteTake: () => ({
-      model,
+    SucceededDeleteTake: ({ takeId }) => ({
+      model: isDownloadFor(model.takeDownload, takeId)
+        ? modifyFields(model, { takeDownload: () => TakeDownload.Idle() })
+        : model,
       commands: [LoadSong({ songId: model.songId })],
     }),
 
@@ -1024,6 +1212,123 @@ const displayView = (
     ],
   )
 
+const closeTakeFileButton = (h: HtmlBuilder<Message>): Html =>
+  h.button(
+    [
+      h.Type('button'),
+      h.Class(
+        'flex size-8 shrink-0 items-center justify-center rounded-md text-ink-faint hover:text-signal',
+      ),
+      h.AriaLabel('Close download'),
+      h.OnClick(Message.ClickedCloseTakeFile()),
+    ],
+    ['✕'],
+  )
+
+const takeDownloadView = (
+  download: TakeDownload,
+  takeName: string,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [
+      h.Role('group'),
+      h.AriaLabel(`Download ${takeName}`),
+      h.Class(
+        'flex flex-col gap-2 rounded-lg border border-alu-dark bg-alu-dark/30 px-3 py-2',
+      ),
+    ],
+    TakeDownload.match(download, {
+      Idle: () => [],
+      Preparing: () => [
+        h.p(
+          [h.Class('label py-1.5'), h.AriaLive('polite')],
+          [`Preparing ${takeName}…`],
+        ),
+      ],
+      Failed: ({ takeId, reason }) => [
+        h.div(
+          [h.Class('flex items-center gap-2')],
+          [
+            h.p(
+              [h.Role('alert'), h.Class('flex-1 text-sm text-signal')],
+              [reason],
+            ),
+            h.button(
+              [
+                h.Type('button'),
+                h.Class('key min-h-0 py-1.5'),
+                h.OnClick(Message.ClickedDownloadTake({ takeId })),
+              ],
+              ['Retry'],
+            ),
+            closeTakeFileButton(h),
+          ],
+        ),
+      ],
+      Ready: ({ file, maybeNote, canShare }) => [
+        h.div(
+          [h.Class('flex items-start gap-2')],
+          [
+            h.div(
+              [h.Class('flex min-w-0 flex-1 flex-col'), h.AriaLive('polite')],
+              [
+                h.span(
+                  [h.Class('truncate text-sm'), h.Title(file.name)],
+                  [file.name],
+                ),
+                h.span(
+                  [
+                    h.Class(
+                      'font-mono text-[10px] uppercase tracking-[0.15em] text-ink-faint',
+                    ),
+                  ],
+                  [`${fileTypeLabel(file)} · ${formatFileSize(file.size)}`],
+                ),
+              ],
+            ),
+            closeTakeFileButton(h),
+          ],
+        ),
+        Option.match(maybeNote, {
+          onNone: () => h.empty,
+          onSome: note => h.p([h.Class('text-xs text-ink-soft')], [note]),
+        }),
+        h.div(
+          [h.Class('flex gap-2')],
+          [
+            canShare
+              ? h.button(
+                  [
+                    h.Type('button'),
+                    h.Class('key key-signal min-h-0 flex-1 py-1.5'),
+                    h.OnClick(Message.ClickedShareTakeFile()),
+                  ],
+                  ['Share…'],
+                )
+              : h.empty,
+            h.button(
+              [
+                h.Type('button'),
+                h.Class(
+                  `key min-h-0 flex-1 py-1.5 ${canShare ? '' : 'key-signal'}`,
+                ),
+                h.OnClick(Message.ClickedSaveTakeFile()),
+              ],
+              ['↓ Save file'],
+            ),
+          ],
+        ),
+      ],
+    }),
+  )
+
+const fileTypeLabel = (file: File): string =>
+  Option.getOrElse(
+    Array.last(String.split(file.name, '.')),
+    () => 'Audio',
+  ).toUpperCase()
+
 const takeView = (
   model: Model,
   song: Song,
@@ -1035,6 +1340,7 @@ const takeView = (
     model.pendingDelete._tag === 'Take' &&
     model.pendingDelete.takeId === take.id
   const takeName = formatTakeNumber(take.number)
+  const isDownloadOpen = isDownloadFor(model.takeDownload, take.id)
   return h.keyed('li')(
     take.id,
     [h.Class('flex flex-col gap-2 py-2')],
@@ -1136,6 +1442,19 @@ const takeView = (
             [
               h.Type('button'),
               h.Class(
+                `flex size-9 shrink-0 items-center justify-center rounded-md hover:text-signal ${isDownloadOpen ? 'text-signal' : 'text-ink-faint'}`,
+              ),
+              h.Title('Download this take'),
+              h.AriaLabel(`Download ${takeName}`),
+              h.AriaExpanded(isDownloadOpen),
+              h.OnClick(Message.ClickedDownloadTake({ takeId: take.id })),
+            ],
+            ['↓'],
+          ),
+          h.button(
+            [
+              h.Type('button'),
+              h.Class(
                 'flex size-9 shrink-0 items-center justify-center rounded-md text-ink-faint hover:text-signal',
               ),
               h.AriaLabel(`Delete ${takeName}`),
@@ -1145,6 +1464,9 @@ const takeView = (
           ),
         ],
       ),
+      isDownloadOpen
+        ? takeDownloadView(model.takeDownload, takeName, h)
+        : h.empty,
       isPendingDelete
         ? confirmView(`Delete ${takeName}? The audio is removed for good.`, h)
         : h.empty,

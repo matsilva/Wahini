@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Your app now serves an MCP server at `/mcp`, its API description at `/api/openapi.json`, and a guide for AI models at `/llms.txt`.
 - Capture: throw away a take you don't want. After you stop recording, **✕ Discard** sits in the corner of the display whichever save step you're on, including when you record another take of a song. Unsaved takes in the list under the recorder each get a **✕** button too. Either way, you confirm before anything is deleted.
 - Record while you read your lyrics. On a song's **Lyrics** tab, **● Rec** sits next to **Edit**. While you record, the bottom bar shows the time with **Pause** and **■ Stop**, and the lyrics keep scrolling. After you stop, **Save take** adds the take to that song and **✕** discards it. Either way you stay on the lyrics.
+- Download a take to use on Instagram, TikTok or anywhere else. On a song's **Takes** tab, tap **↓** next to a take, then **↓ Save file**. On a phone you can tap **Share…** instead to send it straight to an editing app, AirDrop or Files. Files are named like `Night Drive - TK 03 (slow).wav`. Takes recorded on iPhone or Mac Safari come out as `.m4a`. Takes recorded in Chrome or Firefox are converted to `.wav` so they open in phone and video apps. Uploaded MP3, M4A and WAV files come out as they went in. Playback and storage don't change.
 
 ### Fixed
 
