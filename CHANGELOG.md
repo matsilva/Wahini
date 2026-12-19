@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - Share a single song. On your public page, every song has a **↗** button next to it, and so does the display on a song's page (**↗ Share**) once the song is a Teaser or Released. On a computer it copies the song's link so you can paste it anywhere. On a phone it opens the share sheet, so you can send it in a message or post it to an app.
@@ -55,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fan signup from the public page, with the fan list (including mailing address) under Setup.
 - A seek bar sized for thumbs on a phone.
 
-[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.0
 [0.2.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.2.0
 [0.1.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.1.0
