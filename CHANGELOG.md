@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - An `artist/` folder for your own colors and fonts. Updates from Audetic never touch it.
@@ -46,5 +48,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fan signup from the public page, with the fan list (including mailing address) under Setup.
 - A seek bar sized for thumbs on a phone.
 
-[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.2.0
 [0.1.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.1.0
