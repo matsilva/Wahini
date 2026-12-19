@@ -28,6 +28,7 @@ import {
   findPublicTrack,
 } from '../shared/domain'
 import { Env } from './env'
+import { playableAudio, playbackMetadata } from './playableAudio'
 import { Store } from './store'
 
 // HELPERS
@@ -252,9 +253,16 @@ export const addTake = (upload: TakeUpload) =>
 
     const takeId = TakeId.make(crypto.randomUUID())
     const audioKey = `takes/${song.id}/${takeId}`
+    const audio = playableAudio(
+      maybeMimeType.value,
+      upload.audio instanceof Uint8Array
+        ? upload.audio
+        : new Uint8Array(upload.audio),
+    )
     yield* Effect.promise(() =>
-      env.AUDIO.put(audioKey, upload.audio, {
+      env.AUDIO.put(audioKey, audio.bytes, {
         httpMetadata: { contentType: maybeMimeType.value },
+        customMetadata: playbackMetadata,
       }),
     )
 
@@ -263,8 +271,11 @@ export const addTake = (upload: TakeUpload) =>
       songId: song.id,
       source: upload.source,
       mimeType: maybeMimeType.value,
-      sizeBytes: upload.audio.byteLength,
-      maybeDurationMs: Option.map(upload.maybeDurationMs, Math.round),
+      sizeBytes: audio.bytes.byteLength,
+      maybeDurationMs: Option.orElse(
+        Option.map(upload.maybeDurationMs, Math.round),
+        () => audio.maybeDurationMs,
+      ),
       maybeLabel: Option.filter(
         Option.map(upload.maybeLabel, String.trim),
         String.isNonEmpty,

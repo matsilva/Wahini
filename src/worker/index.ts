@@ -15,7 +15,7 @@ import { handleLegacyMcp, isLegacyMcpRequest } from './mcpCompat'
 import { SongPageRoutes } from './songPage'
 import { Store } from './store'
 
-const makeHandler = (env: WorkerEnv) => {
+export const makeHandler = (env: WorkerEnv) => {
   const Services = Store.layer.pipe(
     Layer.provideMerge(Env.layer(env)),
     Layer.provideMerge(D1Client.layer({ db: env.DB })),

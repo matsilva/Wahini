@@ -5,6 +5,7 @@ import { Http } from 'foldkit'
 
 import { AudeticApi, UploadedTake, takeUploadPath } from './shared/api'
 import { type SongId, type TakeSource } from './shared/domain'
+import { isWebmMimeType, normalizeWebmOpus } from './shared/webm'
 
 export type ApiClient = HttpApiClient.ForApi<typeof AudeticApi>
 
@@ -77,17 +78,46 @@ const uploadParams = (upload: TakeUpload): Record<string, string> => ({
 const contentTypeOf = (audio: Blob): string =>
   audio.type === '' ? 'audio/webm' : audio.type
 
+// NOTE: Browsers record WebM that Safari stutters through (see
+// shared/webm.ts). The rewrite runs here, where CPU is free, so the Worker
+// only has to recognise the result; it costs a few milliseconds per minute of
+// audio and leaves the sound untouched.
+const playableUpload = (contentType: string, original: Uint8Array) => {
+  const maybeNormalized = isWebmMimeType(contentType)
+    ? Option.fromUndefinedOr(normalizeWebmOpus(original))
+    : Option.none()
+  return {
+    bytes: Option.match(maybeNormalized, {
+      onNone: () => original,
+      onSome: ({ bytes }) => bytes,
+    }),
+    maybeDurationMs: Option.map(
+      maybeNormalized,
+      ({ durationMs }) => durationMs,
+    ),
+  }
+}
+
 export const uploadTake = (upload: TakeUpload) =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
     const baseUrl = yield* origin
-    const bytes = yield* Effect.promise(() => upload.audio.arrayBuffer())
+    const original = new Uint8Array(
+      yield* Effect.promise(() => upload.audio.arrayBuffer()),
+    )
+    const contentType = contentTypeOf(upload.audio)
+    const audio = playableUpload(contentType, original)
     const request = HttpClientRequest.post(`${baseUrl}${takeUploadPath}`).pipe(
-      HttpClientRequest.setUrlParams(uploadParams(upload)),
-      HttpClientRequest.bodyUint8Array(
-        new Uint8Array(bytes),
-        contentTypeOf(upload.audio),
+      HttpClientRequest.setUrlParams(
+        uploadParams({
+          ...upload,
+          maybeDurationMs: Option.orElse(
+            upload.maybeDurationMs,
+            () => audio.maybeDurationMs,
+          ),
+        }),
       ),
+      HttpClientRequest.bodyUint8Array(audio.bytes, contentType),
     )
     const response = yield* client.execute(request)
     if (response.status !== 201) {

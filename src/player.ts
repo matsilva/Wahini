@@ -247,21 +247,44 @@ const seekValueToMs = (model: Model, value: string): number =>
     { minimum: 0, maximum: model.durationMs },
   )
 
-// NOTE: MediaRecorder WebM files carry no duration, so the browser reports
-// Infinity for most recorded takes. The duration saved with the take fills in
-// until the browser learns a real one.
+// NOTE: Takes recorded before the server rewrote browser WebM carry no
+// duration, and browsers report Infinity, or (Safari) the length of what has
+// loaded so far, which can read 00:00 for the whole song. The duration saved
+// with the take is the truth; the browser's figure only refines it when the
+// two roughly agree, or stands in when nothing was saved.
+const DURATION_TOLERANCE_RATIO = 0.05
+const DURATION_TOLERANCE_MIN_MS = 1500
+
+const isPlausibleDuration = (reportedMs: number, knownMs: number): boolean =>
+  Math.abs(reportedMs - knownMs) <=
+  Math.max(DURATION_TOLERANCE_MIN_MS, knownMs * DURATION_TOLERANCE_RATIO)
+
 const reportedDurationMs = (
   model: Model,
+  positionMs: number,
   maybeDurationMs: Option.Option<number>,
-): number =>
-  Option.getOrElse(
-    Option.filter(maybeDurationMs, durationMs => durationMs > 0),
-    () =>
-      Option.match(currentTrack(model), {
-        onNone: () => model.durationMs,
-        onSome: knownDurationMs,
-      }),
+): number => {
+  const maybeReported = Option.filter(
+    maybeDurationMs,
+    durationMs => globalThis.Number.isFinite(durationMs) && durationMs > 0,
   )
+  const knownMs = Option.match(currentTrack(model), {
+    onNone: () => 0,
+    onSome: knownDurationMs,
+  })
+  if (knownMs > 0) {
+    return Option.getOrElse(
+      Option.filter(maybeReported, reportedMs =>
+        isPlausibleDuration(reportedMs, knownMs),
+      ),
+      () => knownMs,
+    )
+  }
+  return Option.match(maybeReported, {
+    onNone: () => model.durationMs,
+    onSome: reportedMs => Math.max(reportedMs, positionMs),
+  })
+}
 
 const shownPositionMs = (model: Model): number =>
   Scrub.match(model.scrub, {
@@ -358,7 +381,8 @@ export const update = (model: Model, message: Message) =>
     AudioReportedTime: ({ positionMs, maybeDurationMs }) => ({
       model: modifyFields(model, {
         positionMs: () => positionMs,
-        durationMs: () => reportedDurationMs(model, maybeDurationMs),
+        durationMs: () =>
+          reportedDurationMs(model, positionMs, maybeDurationMs),
       }),
     }),
 

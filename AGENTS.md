@@ -27,6 +27,7 @@ Audetic Takes is one product in the Audetic suite. One deployment serves one art
 - `src/worker/` is the Cloudflare Worker: Effect HttpApi handlers, a D1 store, R2 audio routes and auth. It is not Foldkit code, and `.oxlintrc.json` turns off the Foldkit model rules for it.
 - `src/deck.ts` and `src/player.ts` live at the root of the Model so recording and playback survive navigation. The root informs them about resource lifecycle through exported `inform*` functions, folded with `Update.foldChild`.
 - `migrations/` holds the D1 SQL. Add new numbered files and never edit applied ones.
+- Take audio: browsers record WebM with jittery timestamps, no Duration and no Cues, which Safari plays choppily. `src/shared/webm.ts` rewrites it without re-encoding. The browser does this before upload (`src/api.ts`). The Worker accepts the browser's result, rewrites small files itself, and repairs older takes the first time they are streamed (`src/worker/playableAudio.ts`, R2 custom metadata `playback`). Keep Worker-side rewrites under `MAX_REWRITE_BYTES`, because the free plan allows 10 ms of CPU per request.
 
 ### Running
 

@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Takes recorded in Chrome, Edge or Firefox now play smoothly on iPhone, iPad and Mac Safari. Before, they crackled, dropped out, showed a length of 00:00 and jumped ahead on their own. The fix also makes the length show up right away and seeking work in every browser.
+- Takes you already recorded are fixed the first time anyone plays them after this update. The app tidies how the audio file is packed but never touches the sound itself, and you don't need to do anything.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

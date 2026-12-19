@@ -2,11 +2,12 @@ import { Effect, Layer, Option, Schema, String } from 'effect'
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 
 import { UploadedTake, takeUploadPath } from '../shared/api'
-import { SongId, TakeId, TakeSource } from '../shared/domain'
+import { SongId, type Take, TakeId, TakeSource } from '../shared/domain'
 import { fileExtension, takeFileName } from '../shared/takeFile'
 import { isValidAudioLink } from './audioLinks'
 import { isArtist, requireArtist } from './auth'
 import { Env } from './env'
+import { needsRepair, playableAudio, playbackMetadata } from './playableAudio'
 import { Store } from './store'
 import * as Studio from './studio'
 
@@ -145,6 +146,142 @@ const signedLinkStatus = (takeId: TakeId) =>
       : ('Invalid' as const)
   })
 
+const unsatisfiable = (size: number) =>
+  HttpServerResponse.empty({
+    status: 416,
+    headers: { 'accept-ranges': 'bytes', 'content-range': `bytes */${size}` },
+  })
+
+const cancelBody = (object: R2ObjectBody) =>
+  Effect.promise(() => object.body.cancel().catch(() => undefined))
+
+type ServedRange = Exclude<RangeRequest, { readonly _tag: 'Unsatisfiable' }>
+
+const withRangeHeaders = (
+  baseHeaders: Headers,
+  range: ServedRange,
+  size: number,
+  maybeEtag: string | undefined,
+) => {
+  const headers = new Headers(baseHeaders)
+  if (maybeEtag !== undefined) {
+    headers.set('etag', maybeEtag)
+  }
+  if (range._tag === 'Partial') {
+    headers.set('content-length', `${range.length}`)
+    headers.set(
+      'content-range',
+      `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`,
+    )
+  } else {
+    headers.set('content-length', `${size}`)
+  }
+  return { headers, status: range._tag === 'Partial' ? 206 : 200 }
+}
+
+// NOTE: The R2 body goes out as the raw Response. Converting it to an Effect
+// stream would turn it into a stream of unknown length, which the Workers
+// runtime sends chunked without Content-Length; browsers then cannot learn the
+// file size, and seeking audio breaks.
+const audioFromObject = (
+  object: R2ObjectBody,
+  range: ServedRange,
+  baseHeaders: Headers,
+) => {
+  const { headers, status } = withRangeHeaders(
+    baseHeaders,
+    range,
+    object.size,
+    object.httpEtag,
+  )
+  return HttpServerResponse.raw(
+    new Response(object.body, { status, headers }),
+    {
+      status,
+    },
+  )
+}
+
+interface Found {
+  readonly range: ServedRange
+  readonly object: R2ObjectBody
+}
+
+interface AudioBytes {
+  readonly bytes: Uint8Array
+  readonly maybeEtag: string | undefined
+}
+
+const audioFromBytes = (
+  audio: AudioBytes,
+  rangeHeader: string | undefined,
+  baseHeaders: Headers,
+) => {
+  const size = audio.bytes.byteLength
+  const range = parseRange(rangeHeader, size)
+  if (range._tag === 'Unsatisfiable') {
+    return unsatisfiable(size)
+  }
+  const { headers, status } = withRangeHeaders(
+    baseHeaders,
+    range,
+    size,
+    audio.maybeEtag,
+  )
+  const body =
+    range._tag === 'Partial'
+      ? audio.bytes.slice(range.offset, range.offset + range.length)
+      : audio.bytes
+  return HttpServerResponse.raw(new Response(body, { status, headers }), {
+    status,
+  })
+}
+
+// Brings a take stored before `playableAudio` existed up to date, once: the
+// rewritten audio replaces the old in R2 (only if nobody changed it
+// meanwhile) and D1 learns its new size. Returns the audio to serve now, or
+// None when anything went wrong, in which case what R2 holds is served.
+const repairStoredAudio = (take: Take, audioKey: string) =>
+  Effect.gen(function* () {
+    const env = yield* Env
+    const store = yield* Store
+    const stored = yield* Effect.tryPromise(() => env.AUDIO.get(audioKey))
+    if (stored === null) {
+      return Option.none<AudioBytes>()
+    }
+    const original = new Uint8Array(
+      yield* Effect.tryPromise(() => stored.arrayBuffer()),
+    )
+    const audio = playableAudio(take.mimeType, original)
+    const written = yield* Effect.tryPromise(() =>
+      env.AUDIO.put(audioKey, audio.bytes, {
+        httpMetadata: stored.httpMetadata ?? { contentType: take.mimeType },
+        customMetadata: { ...stored.customMetadata, ...playbackMetadata },
+        onlyIf: { etagMatches: stored.etag },
+      }),
+    )
+    if (written !== null && audio.wasRewritten) {
+      yield* store.replaceTakeAudio(
+        take.id,
+        audio.bytes.byteLength,
+        audio.maybeDurationMs,
+      )
+    }
+    // NOTE: When the put lost a race, another request wrote the very same
+    // bytes; only their ETag is unknown here, so none is sent.
+    return Option.some<AudioBytes>({
+      bytes: audio.bytes,
+      maybeEtag:
+        written?.httpEtag ?? (audio.wasRewritten ? undefined : stored.httpEtag),
+    })
+  }).pipe(
+    Effect.catchCause(cause =>
+      Effect.logWarning('Could not repair take audio', cause).pipe(
+        Effect.as(Option.none<AudioBytes>()),
+      ),
+    ),
+  )
+
 const streamTake = Effect.gen(function* () {
   const env = yield* Env
   const store = yield* Store
@@ -170,35 +307,12 @@ const streamTake = Effect.gen(function* () {
       : jsonError(404, 'Take not found.')
   }
 
-  const range = parseRange(request.headers['range'], take.sizeBytes)
-  if (range._tag === 'Unsatisfiable') {
-    return HttpServerResponse.empty({
-      status: 416,
-      headers: {
-        'accept-ranges': 'bytes',
-        'content-range': `bytes */${take.sizeBytes}`,
-      },
-    })
-  }
-  const object = yield* Effect.promise(() =>
-    env.AUDIO.get(
-      audioKey,
-      range._tag === 'Partial'
-        ? { range: { offset: range.offset, length: range.length } }
-        : {},
-    ),
-  )
-  if (object === null) {
-    return jsonError(404, 'Audio missing.')
-  }
-
   const headers = new Headers({
     'content-type': take.mimeType,
     'accept-ranges': 'bytes',
     'cache-control': viewerIsArtist
       ? 'private, max-age=0'
       : 'public, max-age=300',
-    etag: object.httpEtag,
   })
   if (wantsDownload(request.url)) {
     headers.set(
@@ -215,26 +329,61 @@ const streamTake = Effect.gen(function* () {
       ),
     )
   }
-  if (range._tag === 'Partial') {
-    headers.set('content-length', `${range.length}`)
-    headers.set(
-      'content-range',
-      `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`,
-    )
-  } else {
-    headers.set('content-length', `${object.size}`)
-  }
-  const status = range._tag === 'Partial' ? 206 : 200
+  const rangeHeader = request.headers['range']
 
-  // NOTE: The R2 body goes out as the raw Response. Converting it to an
-  // Effect stream would turn it into a stream of unknown length, which the
-  // Workers runtime sends chunked without Content-Length; browsers then cannot
-  // learn the file size, and seeking audio breaks.
-  return HttpServerResponse.raw(
-    new Response(object.body, { status, headers }),
-    {
-      status,
-    },
+  const fetchStored = (size: number) =>
+    Effect.gen(function* () {
+      const range = parseRange(rangeHeader, size)
+      if (range._tag === 'Unsatisfiable') {
+        return Option.none<Found>()
+      }
+      const object = yield* Effect.promise(() =>
+        env.AUDIO.get(
+          audioKey,
+          range._tag === 'Partial'
+            ? { range: { offset: range.offset, length: range.length } }
+            : {},
+        ),
+      )
+      return Option.map(Option.fromNullOr(object), (found): Found => ({
+        range,
+        object: found,
+      }))
+    })
+
+  const maybeFirst = yield* fetchStored(take.sizeBytes)
+  if (Option.isSome(maybeFirst)) {
+    const { range, object } = maybeFirst.value
+    if (needsRepair(take.mimeType, object)) {
+      yield* cancelBody(object)
+      const maybeRepaired = yield* repairStoredAudio(take, audioKey)
+      if (Option.isSome(maybeRepaired)) {
+        return audioFromBytes(maybeRepaired.value, rangeHeader, headers)
+      }
+    } else if (object.size === take.sizeBytes) {
+      return audioFromObject(object, range, headers)
+    } else {
+      yield* cancelBody(object)
+    }
+  }
+
+  // NOTE: The range was unreadable against the size D1 has, the bytes in R2
+  // changed size since, or a repair failed: ask R2 for the real size and
+  // answer against that.
+  const head = yield* Effect.promise(() => env.AUDIO.head(audioKey))
+  if (head === null) {
+    return jsonError(404, 'Audio missing.')
+  }
+  const maybeRetry = yield* fetchStored(head.size)
+  if (Option.isNone(maybeRetry)) {
+    return parseRange(rangeHeader, head.size)._tag === 'Unsatisfiable'
+      ? unsatisfiable(head.size)
+      : jsonError(404, 'Audio missing.')
+  }
+  return audioFromObject(
+    maybeRetry.value.object,
+    maybeRetry.value.range,
+    headers,
   )
 }).pipe(
   Effect.catchTag('SchemaError', () =>

@@ -52,6 +52,80 @@ describe('player', () => {
     )
   })
 
+  test('a partial length from the browser never replaces the saved one', () => {
+    story(
+      update,
+      given(playing),
+      // NOTE: Safari reports what it has loaded so far for a WebM with no
+      // duration: under a second, then a growing figure.
+      message(
+        Message.AudioReportedTime({
+          positionMs: 1_000,
+          maybeDurationMs: Option.some(420),
+        }),
+      ),
+      model(reported => {
+        expect(reported.durationMs).toBe(105_000)
+      }),
+      message(
+        Message.AudioReportedTime({
+          positionMs: 2_000,
+          maybeDurationMs: Option.some(Infinity),
+        }),
+      ),
+      model(reported => {
+        expect(reported.durationMs).toBe(105_000)
+      }),
+      message(
+        Message.AudioReportedTime({
+          positionMs: 3_000,
+          maybeDurationMs: Option.some(104_920),
+        }),
+      ),
+      model(learned => {
+        expect(learned.durationMs).toBe(104_920)
+      }),
+    )
+  })
+
+  test('a take with no saved length shows what the browser reports', () => {
+    const unknownLength: Track = {
+      ...recordedTrack,
+      maybeDurationMs: Option.none(),
+    }
+    story(
+      update,
+      given(playQueue(initModel(), [unknownLength], 0).model),
+      message(
+        Message.AudioReportedTime({
+          positionMs: 0,
+          maybeDurationMs: Option.none(),
+        }),
+      ),
+      model(unknown => {
+        expect(unknown.durationMs).toBe(0)
+      }),
+      message(
+        Message.AudioReportedTime({
+          positionMs: 5_000,
+          maybeDurationMs: Option.some(4_000),
+        }),
+      ),
+      model(growing => {
+        expect(growing.durationMs).toBe(5_000)
+      }),
+      message(
+        Message.AudioReportedTime({
+          positionMs: 6_000,
+          maybeDurationMs: Option.some(98_000),
+        }),
+      ),
+      model(learned => {
+        expect(learned.durationMs).toBe(98_000)
+      }),
+    )
+  })
+
   test('dragging moves only the thumb; releasing seeks once to the dragged point', () => {
     story(
       update,

@@ -405,6 +405,20 @@ const make = Effect.gen(function* () {
       Effect.map(rows => Option.map(Array.head(rows), toTake)),
     )
 
+  // After a take's audio is rewritten in place (see playableAudio.ts). A
+  // duration already on record is kept.
+  const replaceTakeAudio = (
+    takeId: TakeId,
+    sizeBytes: number,
+    maybeDurationMs: Option.Option<number>,
+  ) =>
+    sql`
+      UPDATE takes SET
+        size_bytes = ${sizeBytes},
+        duration_ms = COALESCE(duration_ms, ${Option.getOrNull(maybeDurationMs)})
+      WHERE id = ${takeId}
+    `.pipe(orDie, Effect.asVoid)
+
   const deleteTake = (takeId: TakeId) =>
     Effect.gen(function* () {
       const maybeStored = yield* findTake(takeId)
@@ -675,6 +689,7 @@ const make = Effect.gen(function* () {
     addTake,
     findTake,
     labelTake,
+    replaceTakeAudio,
     deleteTake,
     lyricVersions,
     saveLyrics,
