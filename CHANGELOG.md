@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An `artist/` folder for your own colors and fonts. Updates from Audetic never touch it.
 - The app version is shown at the bottom of Setup, with a link to this changelog.
 - Automatic deploys, and a weekly pull request that brings Audetic updates into your copy.
+- Every Audetic update now gets its own version number, and the version at the bottom of **Setup** follows it.
+- Automatic updates, if you want them: add the repository variable `AUDETIC_AUTO_UPDATE` set to `true` and enable **Sync upstream** on the Actions tab. Each update is then installed and deployed on its own, without a pull request to merge.
 - A check that database migrations are only ever added, never edited, so updates can't break your data.
 - Before deploying, a Cloudflare check lists in plain words anything your account or token is missing, and gives a new account its `workers.dev` address.
 - Simpler setup: one link creates a Cloudflare token with every permission filled in, and a finished deploy shows your app's address in the run summary.

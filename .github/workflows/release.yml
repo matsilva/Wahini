@@ -1,47 +1,52 @@
-# Publishes a GitHub Release when a version tag is pushed upstream (see
-# scripts/release.sh). Forks find new releases through their tags.
+# Cuts a release for every push to main once CI passes: bumps the version
+# (shown at the bottom of Setup), moves the CHANGELOG's Unreleased notes
+# under it, commits "Release vX.Y.Z", tags it and publishes the GitHub
+# Release that artists' forks pick up. No human steps; scripts/release.ts
+# has the rules.
+#
+# It cannot loop: the release commit and tag are pushed with GITHUB_TOKEN,
+# and GitHub starts no workflows (CI included) for those pushes.
 name: Release
 
 on:
-  push:
-    tags: ['v*.*.*']
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # Re-runs the release for main by hand, e.g. after a failed run.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# One release at a time, and never cancel one halfway through a push.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
-    if: github.repository == 'silvabyte/AudeticTakes'
+    # Forks are updated by Sync upstream, never released.
+    if: >-
+      github.repository == 'silvabyte/AudeticTakes' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      !startsWith(github.event.workflow_run.head_commit.message, 'Release v')))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          # Every tag, to find the last release.
+          fetch-depth: 0
 
-      - name: Check the tag matches package.json
-        run: |
-          version=$(jq -r .version package.json)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version."
-            exit 1
-          fi
+      - uses: oven-sh/setup-bun@v2
 
-      - name: Extract release notes from CHANGELOG.md
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          awk -v v="$version" '
-            /^## \[/ { on = index($0, "## [" v "]") == 1; next }
-            /^\[[^]]+\]: / { next }
-            on { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::CHANGELOG.md has no notes under '## [$version]'."
-            exit 1
-          fi
-
-      - name: Create the GitHub Release
+      - name: Cut the release
+        run: bun scripts/release.ts
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          prerelease=()
-          case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
+          # The commit CI passed. When main has moved on, the newer commit's
+          # run releases everything. Empty for a manual run: release main.
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}

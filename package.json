@@ -16,7 +16,8 @@
     "lint": "oxlint src && effect-tsgo patch --no-typescript --oxlint && oxlint --config .oxlintrc.effect.json --deny-warnings src",
     "check:migrations": "bun scripts/check-migrations.ts",
     "test:sync": "bash scripts/test-sync-upstream.sh",
-    "release": "bash scripts/release.sh"
+    "test:release": "bash scripts/test-release.sh",
+    "release": "bun scripts/release.ts"
   },
   "dependencies": {
     "@effect/platform-browser": "4.2.1",

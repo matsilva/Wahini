@@ -2,6 +2,12 @@
 # as a pull request (merge it, and the Deploy workflow ships it). Your files
 # under artist/ are always kept. The logic is in scripts/sync-upstream.sh.
 #
+# Automatic updates: set the repository variable AUDETIC_AUTO_UPDATE to
+# "true" (Settings > Secrets and variables > Actions > Variables) and every
+# new release is applied to main and deployed with no pull request: within
+# minutes of a change reaching main, and daily otherwise. Upstream cuts a
+# release for every merge.
+#
 # GitHub disables scheduled workflows in new forks: enable this one once on
 # the Actions tab. To let it open pull requests, allow "GitHub Actions to
 # create and approve pull requests" under Settings > Actions > General.
@@ -9,13 +15,20 @@ name: Sync upstream
 
 on:
   schedule:
-    - cron: '17 9 * * 1' # Mondays 09:17 UTC
+    - cron: '17 9 * * 1' # Mondays 09:17 UTC: everyone
+    - cron: '47 6 * * *' # daily: automatic updates only
+  # When main gets upstream changes (Sync fork), wait for their release and
+  # apply it: automatic updates only.
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
   issues: write
+  # Runs Deploy after an automatic update (see the script).
+  actions: write
 
 concurrency:
   group: sync-upstream
@@ -23,8 +36,13 @@ concurrency:
 
 jobs:
   sync:
-    # Upstream releases itself; only forks sync.
-    if: github.repository != 'silvabyte/AudeticTakes'
+    # Upstream releases itself; only forks sync. Without automatic updates,
+    # only the weekly check and a manual run act.
+    if: >-
+      github.repository != 'silvabyte/AudeticTakes' &&
+      (vars.AUDETIC_AUTO_UPDATE == 'true' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event.schedule == '17 9 * * 1')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,3 +64,6 @@ jobs:
           # Workflows: read and write), or else opens an issue asking you to
           # use the Sync fork button.
           AUDETIC_SYNC_TOKEN: ${{ secrets.AUDETIC_SYNC_TOKEN }}
+          AUTO_UPDATE: ${{ vars.AUDETIC_AUTO_UPDATE }}
+          # Upstream releases a change a minute or two after it reaches main.
+          RELEASE_WAIT_SECONDS: ${{ github.event_name == 'push' && '900' || '0' }}

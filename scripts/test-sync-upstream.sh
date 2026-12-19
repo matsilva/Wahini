@@ -147,6 +147,35 @@ check "the branch is pushed" contains "$OUT" 'would push audetic-update/v0.4.0'
 check "update branch has the workflow change" file_is audetic-update/v0.4.0 .github/workflows/ci.yml $'name: CI\non: push'
 check "artist/theme.css still the fork's" file_is audetic-update/v0.4.0 artist/theme.css ':root { --accent: hotpink; }'
 
+echo "Scenario: AUTO_UPDATE on a customized fork"
+run_sync AUTO_UPDATE=true
+check "a workflow change still needs Sync fork" test "$RESULT" = needs-sync-fork
+run_sync AUTO_UPDATE=true AUDETIC_SYNC_TOKEN=dummy
+check "result is updated" test "$RESULT" = updated
+check "main gets the merge commit" contains "$OUT" 'would update main to v0.4.0 (merge)'
+check "the PAT push starts Deploy by itself" contains "$OUT" 'Deploy starts from the push.'
+check "no PR is proposed" lacks "$OUT" 'would open or update pull request'
+
+echo "Scenario: AUTO_UPDATE on an untouched fork waits for the release"
+printf 'app v5\n' >"$UP_WORK/src/app.txt"
+git -C "$UP_WORK" commit -qam "A change, not released yet"
+git -C "$UP_WORK" push -q origin main
+FORK_REMOTE=$TMP/fork2.git FORK=$TMP/fork2
+git clone -q --bare "$UPSTREAM" "$FORK_REMOTE"
+git clone -q "$FORK_REMOTE" "$FORK"
+git -C "$FORK" tag -l | xargs -r git -C "$FORK" tag -d >/dev/null
+run_sync AUTO_UPDATE=true RELEASE_WAIT_SECONDS=1 RELEASE_POLL_SECONDS=1
+check "result is pending" test "$RESULT" = pending
+check "it waited for the release" contains "$OUT" 'Waiting for the upstream release'
+run_sync AUTO_UPDATE=true
+check "without waiting, it is up to date with v0.4.0" test "$RESULT" = up-to-date
+release 0.5.0 "Fifth release."
+run_sync AUTO_UPDATE=true RELEASE_WAIT_SECONDS=1 RELEASE_POLL_SECONDS=1
+check "result is updated" test "$RESULT" = updated
+check "main fast-forwards to v0.5.0" contains "$OUT" 'would update main to v0.5.0 (fast-forward)'
+check "Deploy is started explicitly" contains "$OUT" 'would run the Deploy workflow on main'
+check "fork working tree untouched" test -z "$(git -C "$FORK" status --porcelain)"
+
 echo
 if ((failures > 0)); then
   echo "$failures check(s) failed."

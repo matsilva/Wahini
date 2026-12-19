@@ -7,6 +7,12 @@
 # yet, merges it into the branch audetic-update/vX.Y.Z and opens or updates a
 # pull request into main. The artist's own files always win the merge.
 #
+# With AUTO_UPDATE=true it applies the release to main itself instead of
+# opening a pull request: a fast-forward when main has nothing of its own
+# (exactly what GitHub's Sync fork button does), else the same merge commit
+# the pull request would hold. A push made with GITHUB_TOKEN starts no
+# workflows, so it then runs the Deploy workflow explicitly.
+#
 # When it cannot do that safely (merge conflicts outside the artist's files,
 # or a workflow change it has no permission to push) it opens an issue that
 # explains what to do instead, and exits 0.
@@ -19,9 +25,15 @@
 #   AUDETIC_SYNC_TOKEN  optional PAT with workflows write, needed to push
 #                       updates that change .github/workflows/
 #   GITHUB_REPOSITORY   owner/repo, used to build the authenticated push URL
+#   AUTO_UPDATE         true (or 1) to update main directly instead of a PR
+#   RELEASE_WAIT_SECONDS  when main already holds upstream commits that no
+#                       release contains yet (upstream cuts one for every
+#                       merge, a minute or two after it), wait up to this long
+#                       for it (default 0: don't wait)
 #
 # The last line printed starting with "RESULT:" is one of: no-release,
-# up-to-date, already-proposed, pr, conflict, needs-sync-fork.
+# pending, up-to-date, already-proposed, pr, updated, conflict,
+# needs-sync-fork.
 
 set -euo pipefail
 
@@ -29,7 +41,12 @@ UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/silvabyte/AudeticTakes.git}
 BASE_BRANCH=${BASE_BRANCH:-main}
 DRY_RUN=${DRY_RUN:-0}
 AUDETIC_SYNC_TOKEN=${AUDETIC_SYNC_TOKEN:-}
+UPSTREAM_BRANCH=${UPSTREAM_BRANCH:-main}
+RELEASE_WAIT_SECONDS=${RELEASE_WAIT_SECONDS:-0}
+RELEASE_POLL_SECONDS=${RELEASE_POLL_SECONDS:-20}
+case ${AUTO_UPDATE:-} in true | 1) AUTO_UPDATE=1 ;; *) AUTO_UPDATE=0 ;; esac
 UPSTREAM_REF=refs/audetic/upstream
+UPSTREAM_MAIN_REF=refs/audetic/upstream-main
 
 # Commits are made by the Actions bot, without touching git config.
 export GIT_AUTHOR_NAME='github-actions[bot]'
@@ -118,22 +135,54 @@ push_branch() {
   git push --force "$remote" "refs/heads/$branch:refs/heads/$branch"
 }
 
-TAG=$(latest_release_tag)
+if git rev-parse --verify --quiet "refs/remotes/origin/$BASE_BRANCH" >/dev/null; then
+  MAIN=$(git rev-parse "refs/remotes/origin/$BASE_BRANCH")
+else
+  MAIN=$(git rev-parse "refs/heads/$BASE_BRANCH")
+fi
+
+# Sets TAG and UPSTREAM to the latest release (both empty when none).
+resolve_release() {
+  TAG=$(latest_release_tag)
+  UPSTREAM=
+  if [[ -n $TAG ]]; then
+    git fetch --quiet --no-tags --force "$UPSTREAM_URL" "+refs/tags/$TAG:$UPSTREAM_REF"
+    UPSTREAM=$(git rev-parse "$UPSTREAM_REF^{commit}")
+  fi
+}
+
+# True when main's tip is an upstream commit that no release contains yet.
+release_pending() {
+  if [[ -n $UPSTREAM ]] && git merge-base --is-ancestor "$MAIN" "$UPSTREAM"; then
+    return 1
+  fi
+  git fetch --quiet --no-tags --force "$UPSTREAM_URL" \
+    "+refs/heads/$UPSTREAM_BRANCH:$UPSTREAM_MAIN_REF" || return 1
+  git merge-base --is-ancestor "$MAIN" "$UPSTREAM_MAIN_REF"
+}
+
+resolve_release
+if ((RELEASE_WAIT_SECONDS > 0)); then
+  waited=0
+  while release_pending; do
+    if ((waited >= RELEASE_WAIT_SECONDS)); then
+      log "No release contains $BASE_BRANCH yet after ${waited}s; the next run picks it up."
+      result pending
+      exit 0
+    fi
+    log "Waiting for the upstream release that contains $BASE_BRANCH..."
+    sleep "$RELEASE_POLL_SECONDS"
+    waited=$((waited + RELEASE_POLL_SECONDS))
+    resolve_release
+  done
+fi
+
 if [[ -z $TAG ]]; then
   log "No release tags found at $UPSTREAM_URL."
   result no-release
   exit 0
 fi
 VERSION=${TAG#v}
-
-git fetch --quiet --no-tags --force "$UPSTREAM_URL" "+refs/tags/$TAG:$UPSTREAM_REF"
-UPSTREAM=$(git rev-parse "$UPSTREAM_REF^{commit}")
-
-if git rev-parse --verify --quiet "refs/remotes/origin/$BASE_BRANCH" >/dev/null; then
-  MAIN=$(git rev-parse "refs/remotes/origin/$BASE_BRANCH")
-else
-  MAIN=$(git rev-parse "refs/heads/$BASE_BRANCH")
-fi
 
 if git merge-base --is-ancestor "$UPSTREAM" "$MAIN"; then
   log "$BASE_BRANCH already includes Audetic Takes $TAG."
@@ -236,6 +285,49 @@ $NOTES"
     exit 0
   fi
   PUSH_TOKEN=$AUDETIC_SYNC_TOKEN
+fi
+
+if ((AUTO_UPDATE)); then
+  # A fast-forward when main has nothing of its own, else the merge commit.
+  if git merge-base --is-ancestor "$MAIN" "$UPSTREAM"; then
+    TARGET=$UPSTREAM
+    how=fast-forward
+  else
+    TARGET=$(git rev-parse "refs/heads/$BRANCH")
+    how=merge
+  fi
+  if dry; then
+    log "DRY RUN: would update $BASE_BRANCH to $TAG ($how)"
+  else
+    remote=origin
+    if [[ -n $PUSH_TOKEN && -n ${GITHUB_REPOSITORY:-} ]]; then
+      remote="https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+    fi
+    # Never forced: if main moved meanwhile, this fails and the next run retries.
+    git push "$remote" "$TARGET:refs/heads/$BASE_BRANCH"
+    log "Updated $BASE_BRANCH to $TAG ($how)."
+  fi
+
+  # GITHUB_TOKEN pushes start no workflows (which is also what keeps this
+  # from looping), so run Deploy here. A push with AUDETIC_SYNC_TOKEN has
+  # already started it.
+  if [[ $PUSH_TOKEN == "$AUDETIC_SYNC_TOKEN" && -n $AUDETIC_SYNC_TOKEN ]]; then
+    log "Deploy starts from the push."
+  elif dry; then
+    log "DRY RUN: would run the Deploy workflow on $BASE_BRANCH"
+  else
+    gh workflow run deploy.yml --ref "$BASE_BRANCH"
+  fi
+
+  if ! dry; then
+    gh pr list --state open --base "$BASE_BRANCH" --json number,headRefName \
+      --jq '.[] | select(.headRefName | startswith("audetic-update/")) | .number' |
+      while IFS= read -r old; do
+        gh pr close "$old" --delete-branch --comment "Applied automatically: $BASE_BRANCH is now on $TAG."
+      done
+  fi
+  result updated
+  exit 0
 fi
 
 # Skip the push when an earlier run already proposed exactly this update.

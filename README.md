@@ -64,6 +64,8 @@ Chat apps whose connectors only take a URL and then ask you to sign in (OAuth) a
 
 Every Monday your fork checks for a new Audetic Takes release. When there is one, it opens a pull request named **Update Audetic Takes to vX.Y.Z**. The pull request lists what changed and keeps your `artist/` files as they are. **Merge it, and the Deploy workflow ships the update.** Your songs, takes and fans carry over: database changes apply themselves during the deploy. You can also check for a release right away from **Sync upstream** on the Actions tab.
 
+**Automatic updates.** To skip the pull requests and get every update as soon as it's out, add the repository variable `AUDETIC_AUTO_UPDATE` with the value `true` (**Settings → Secrets and variables → Actions → Variables**) and enable **Sync upstream** on the Actions tab. Each new release is then applied to `main` and deployed on its own: within a few minutes when you **Sync fork**, and daily otherwise. Your `artist/` files are still kept.
+
 Sometimes the update arrives as an issue instead of a pull request:
 
 - **The update changes the GitHub workflows themselves.** GitHub doesn't let the automatic updater push those changes. Click **Sync fork → Update branch** on your fork's page instead. To get these updates as pull requests in future, add a fine-grained personal access token as the secret `AUDETIC_SYNC_TOKEN`, with **Contents**, **Pull requests** and **Workflows** set to read and write.
@@ -117,9 +119,10 @@ bun run typecheck
 bun run lint
 bun run check:migrations   # migrations must be append-only
 bun run test:sync          # the fork updater, against simulated repositories
+bun run test:release       # the release cutter, against simulated repositories
 ```
 
-Releasing: add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`, commit it, then run `bun run release X.Y.Z` and push the tag. The tag creates the GitHub Release, and forks are offered the update the next Monday.
+Releasing is automatic. Every push to `main` that passes CI gets its own release: the **Release** workflow (`scripts/release.ts`) moves the `## [Unreleased]` notes in `CHANGELOG.md` under a new version, sets `package.json` (the version shown in **Setup**), commits `Release vX.Y.Z`, tags it and publishes the GitHub Release. Notes under `### Added`, `### Changed`, `### Deprecated` or `### Removed` make it a minor release, anything else a patch. For a different version (say 1.0.0), set it in `package.json` in your change. Preview the next release with `DRY_RUN=1 bun run release`.
 
 `bun run dev` keeps its state on disk and needs no Cloudflare account.
 
