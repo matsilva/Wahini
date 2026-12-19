@@ -1,6 +1,6 @@
 {
   "name": "audetic-takes",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "AUDETIC_LOCAL_STATE=1 alchemy dev",

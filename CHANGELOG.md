@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-19
+
 ### Fixed
 
 - Takes recorded in Chrome, Edge or Firefox now play smoothly on iPhone, iPad and Mac Safari. Before, they crackled, dropped out, showed a length of 00:00 and jumped ahead on their own. The fix also makes the length show up right away and seeking work in every browser.
@@ -62,7 +64,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fan signup from the public page, with the fan list (including mailing address) under Setup.
 - A seek bar sized for thumbs on a phone.
 
-[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.1
 [0.3.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.0
 [0.2.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.2.0
 [0.1.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.1.0
