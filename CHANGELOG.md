@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
 - **Your band page.** Under **Setup → Profile** you can now add:
@@ -80,7 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fan signup from the public page, with the fan list (including mailing address) under Setup.
 - A seek bar sized for thumbs on a phone.
 
-[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.4.0
 [0.3.1]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.1
 [0.3.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.0
 [0.2.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.2.0
