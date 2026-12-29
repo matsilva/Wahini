@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
 ### Fixed
 
 - Deploys with `SITE_DOMAIN` set no longer fail with "Invalid run_worker_first configuration". If your 0.4.0 deploy failed this way, this update deploys it.
@@ -86,7 +88,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fan signup from the public page, with the fan list (including mailing address) under Setup.
 - A seek bar sized for thumbs on a phone.
 
-[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/silvabyte/AudeticTakes/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.4.1
 [0.4.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.4.0
 [0.3.1]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.1
 [0.3.0]: https://github.com/silvabyte/AudeticTakes/releases/tag/v0.3.0
