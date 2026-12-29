@@ -4,7 +4,7 @@
 # Setup, in your fork's Settings > Secrets and variables > Actions:
 #   Secrets:   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID,
 #              ARTIST_USERNAME, ARTIST_PASSWORD
-#   Variables: ARTIST_NAME, WORKERS_SUBDOMAIN (both optional)
+#   Variables: ARTIST_NAME, WORKERS_SUBDOMAIN, SITE_DOMAIN (all optional)
 name: Deploy
 
 on:
@@ -101,6 +101,9 @@ jobs:
           set -o pipefail
           bun run deploy --yes --no-input 2>&1 | tee "$RUNNER_TEMP/deploy.log"
           url="$(grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | tail -1 || true)"
+          if [ -n "$SITE_DOMAIN" ]; then
+            url="https://$(printf '%s' "$SITE_DOMAIN" | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/?#].*$##; s#^www\.##')"
+          fi
           if [ -n "$url" ]; then
             echo "::notice title=Your app is live::$url — sign in at $url/signin"
             {
@@ -117,3 +120,6 @@ jobs:
           ARTIST_PASSWORD: ${{ secrets.ARTIST_PASSWORD }}
           # Empty when the variable is unset; alchemy.run.ts then uses its default.
           ARTIST_NAME: ${{ vars.ARTIST_NAME }}
+          # Your own domain, such as example.com (README, "Use your own
+          # domain"). Empty: the app keeps its workers.dev address only.
+          SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}

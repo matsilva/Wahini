@@ -1,6 +1,7 @@
 import { Array, Clock, Context, Effect, Layer, Option, Schema } from 'effect'
 import { SqlClient } from 'effect/sql'
 
+import { photoPathPrefix } from '../shared/api'
 import {
   type AgentKey,
   AgentKeyId,
@@ -12,7 +13,8 @@ import {
   LyricVersion,
   LyricVersionId,
   MailingAddress,
-  Profile,
+  type Profile,
+  ProfileLink,
   type RecorderSettings,
   ReleaseStatus,
   Song,
@@ -72,6 +74,14 @@ interface FanRow {
   readonly mailing_address: string | null
   readonly password_hash: string
   readonly created_at: number
+}
+
+interface ProfileRow {
+  readonly name: string
+  readonly tagline: string
+  readonly bio: string
+  readonly links: string
+  readonly photo_key: string | null
 }
 
 interface SessionRow {
@@ -152,6 +162,25 @@ const toFan = (row: FanRow): Fan => ({
   createdAt: row.created_at,
 })
 
+const LinksJson = Schema.fromJsonString(Schema.Array(ProfileLink))
+const decodeLinks = Schema.decodeUnknownOption(LinksJson)
+const encodeLinks = Schema.encodeSync(LinksJson)
+
+// NOTE: Photos live in R2 under `photos/<id>` and are served at
+// `photoPathPrefix + <id>`; a new photo always gets a new id.
+export const PHOTO_KEY_PREFIX = 'photos/'
+
+export const photoUrlForKey = (key: string): string =>
+  `${photoPathPrefix}${encodeURIComponent(key.slice(PHOTO_KEY_PREFIX.length))}`
+
+const toProfile = (row: ProfileRow): Profile => ({
+  name: row.name,
+  tagline: row.tagline,
+  bio: row.bio,
+  links: Option.getOrElse(decodeLinks(row.links), () => []),
+  maybePhotoUrl: Option.map(Option.fromNullOr(row.photo_key), photoUrlForKey),
+})
+
 const newId = Effect.sync(() => crypto.randomUUID())
 
 // INPUTS
@@ -181,6 +210,13 @@ export interface SongPatch {
   readonly status?: ReleaseStatus
   readonly maybeAlbumId?: Option.Option<AlbumId>
   readonly primaryTakeId?: TakeId
+}
+
+export interface ProfileFields {
+  readonly name: string
+  readonly tagline: string
+  readonly bio: string
+  readonly links: ReadonlyArray<ProfileLink>
 }
 
 export interface NewAgentKey {
@@ -475,28 +511,53 @@ const make = Effect.gen(function* () {
       Effect.map(rows => Option.map(Array.head(rows), toAlbum)),
     )
 
-  const profile = sql<{ readonly name: string; readonly tagline: string }>`
-    SELECT name, tagline FROM profile WHERE id = 1
-  `.pipe(
-    orDie,
-    Effect.map((rows): Profile =>
-      Option.match(Array.head(rows), {
-        onNone: () => ({ name: env.ARTIST_NAME, tagline: '' }),
-        onSome: row => ({ name: row.name, tagline: row.tagline }),
+  const profileRow = sql<ProfileRow>`
+    SELECT name, tagline, bio, links, photo_key FROM profile WHERE id = 1
+  `.pipe(orDie, Effect.map(Array.head))
+
+  const profile = Effect.map(profileRow, (maybeRow): Profile =>
+    Option.match(maybeRow, {
+      onNone: () => ({
+        name: env.ARTIST_NAME,
+        tagline: '',
+        bio: '',
+        links: [],
+        maybePhotoUrl: Option.none(),
       }),
-    ),
+      onSome: toProfile,
+    }),
   )
 
-  const saveProfile = (next: Profile) =>
+  const photoKey = Effect.map(profileRow, maybeRow =>
+    Option.flatMap(maybeRow, row => Option.fromNullOr(row.photo_key)),
+  )
+
+  const saveProfile = (next: ProfileFields) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       yield* sql`
-        INSERT INTO profile (id, name, tagline, updated_at)
-        VALUES (1, ${next.name}, ${next.tagline}, ${now})
+        INSERT INTO profile (id, name, tagline, bio, links, updated_at)
+        VALUES (1, ${next.name}, ${next.tagline}, ${next.bio}, ${encodeLinks(next.links)}, ${now})
         ON CONFLICT (id) DO UPDATE SET
-          name = excluded.name, tagline = excluded.tagline, updated_at = excluded.updated_at
+          name = excluded.name, tagline = excluded.tagline, bio = excluded.bio,
+          links = excluded.links, updated_at = excluded.updated_at
       `.pipe(orDie)
-      return next
+      return yield* profile
+    })
+
+  // NOTE: Before the artist first saves their profile there is no row; the
+  // photo then starts one with the deploy's ARTIST_NAME, which is what the
+  // public page already shows.
+  const savePhotoKey = (maybeKey: Option.Option<string>) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`
+        INSERT INTO profile (id, name, photo_key, updated_at)
+        VALUES (1, ${env.ARTIST_NAME}, ${Option.getOrNull(maybeKey)}, ${now})
+        ON CONFLICT (id) DO UPDATE SET
+          photo_key = excluded.photo_key, updated_at = excluded.updated_at
+      `.pipe(orDie)
+      return yield* profile
     })
 
   // NOTE: An artist who never changed the count-in has no row, so a new
@@ -696,7 +757,9 @@ const make = Effect.gen(function* () {
     createAlbum,
     renameAlbum,
     profile,
+    photoKey,
     saveProfile,
+    savePhotoKey,
     recorderSettings,
     saveRecorderSettings,
     findFanByUsername,

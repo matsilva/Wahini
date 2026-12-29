@@ -11,6 +11,9 @@ export interface WorkerEnv {
   readonly ARTIST_USERNAME: string
   readonly ARTIST_PASSWORD: string
   readonly ARTIST_NAME: string
+  // NOTE: The artist's own domain, such as "example.com", or empty. See
+  // ../shared/siteDomain.ts.
+  readonly SITE_DOMAIN?: string
 }
 
 export class Env extends Context.Service<Env, WorkerEnv>()(

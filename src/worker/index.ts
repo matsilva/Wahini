@@ -5,14 +5,17 @@ import { HttpApiBuilder } from 'effect/http-api'
 import { D1Client } from '@effect/sql-d1'
 
 import { AudeticApi, llmsTxtPath, mcpPath, songPagePrefix } from '../shared/api'
+import { siteDomainHostname, wwwRedirectTarget } from '../shared/siteDomain'
 import { AgentDocRoutes } from './agentDocs'
 import { AudioRoutes } from './audio'
 import { isBearerRequest } from './auth'
 import { Env, type WorkerEnv } from './env'
+import { FanExportRoutes } from './fanExport'
 import { ApiHandlers } from './handlers'
 import { McpRoutes } from './mcp'
 import { handleLegacyMcp, isLegacyMcpRequest } from './mcpCompat'
-import { SongPageRoutes } from './songPage'
+import { PhotoRoutes } from './photo'
+import { HomePageRoutes, SongPageRoutes } from './songPage'
 import { Store } from './store'
 
 export const makeHandler = (env: WorkerEnv) => {
@@ -29,6 +32,9 @@ export const makeHandler = (env: WorkerEnv) => {
     ApiRoutes,
     AudioRoutes,
     AgentDocRoutes,
+    PhotoRoutes,
+    FanExportRoutes,
+    HomePageRoutes,
     SongPageRoutes,
     McpRoutes(Services),
   ).pipe(
@@ -44,7 +50,10 @@ export const makeHandler = (env: WorkerEnv) => {
 
 let cachedHandler: ReturnType<typeof makeHandler> | undefined
 
+// NOTE: `/` is the public page; the Worker adds the artist's link preview
+// tags to it.
 const isWorkerPath = (pathname: string): boolean =>
+  pathname === '/' ||
   pathname.startsWith('/api/') ||
   pathname.startsWith(songPagePrefix) ||
   pathname === mcpPath ||
@@ -68,6 +77,18 @@ const isCrossSiteWrite = (request: Request, url: URL): boolean => {
 export default {
   fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url)
+    const redirectTarget = wwwRedirectTarget(
+      url,
+      siteDomainHostname(env.SITE_DOMAIN),
+    )
+    if (redirectTarget !== null) {
+      return Promise.resolve(
+        Response.redirect(
+          redirectTarget,
+          request.method === 'GET' || request.method === 'HEAD' ? 301 : 308,
+        ),
+      )
+    }
     if (!isWorkerPath(url.pathname)) {
       return env.ASSETS.fetch(request)
     }

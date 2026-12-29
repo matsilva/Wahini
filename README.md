@@ -10,7 +10,9 @@ Catch a song idea the moment it arrives: open the app, press the big orange butt
 | **Teaser** (shadow release) | Everything     | Listed, greyed out, marked _Soon_ |
 | **Released**                | Everything     | Playable (the primary take)       |
 
-Fans can sign up from the public page. You see who they are, including their mailing address for swag, under **Setup**.
+Your public page is your band's home on the web: your photo, name and tagline, icons linking to your Instagram, Spotify, Bandcamp and the rest, your music, and a short bio. Links you share show your name and photo in messages and social apps.
+
+Fans can sign up from the public page. You see who they are, including their mailing address for swag, under **Setup**, and **↓ CSV** downloads the list for Mailchimp, Buttondown or any mailing tool.
 
 Each deployment belongs to one artist. There are no shared tenants: you deploy your own copy to your own Cloudflare account, and it's yours.
 
@@ -42,15 +44,25 @@ If something isn't set up yet, the run stops at **Check configuration** or **Che
 
 Your app gets an address ending in `.workers.dev`. If your Cloudflare account doesn't have a `workers.dev` name yet, the first deploy creates one from your fork's name, or from `WORKERS_SUBDOMAIN` if you set it.
 
-Open the URL, go to `/signin`, and sign in. Change your name and tagline under **Setup**. On your phone, add the app to the home screen: it opens straight to the recorder.
+Open the URL, go to `/signin`, and sign in. Under **Setup → Profile**, set your name and tagline, add a band photo, a short bio and your links. On your phone, add the app to the home screen: it opens straight to the recorder.
 
 ### Make it look like you
 
 Colors and fonts live in [`artist/`](artist/README.md). Updates never touch that folder. Commit a change there, and the Deploy workflow ships it.
 
+### Use your own domain
+
+Your app works at its `workers.dev` address from the start. To put it at a domain of your own, such as `yourband.com`:
+
+1. Add the domain to Cloudflare (**Add a domain** in the dashboard; the free plan is fine) if it isn't there yet.
+2. Open **Workers & Pages**, pick your app's Worker (its name starts with `audetictakes-takes-production`), go to **Settings → Domains & Routes**, and add two **Custom domains**: `yourband.com` and `www.yourband.com`. Cloudflare sets up DNS and the certificate.
+3. In your fork, add the repository variable `SITE_DOMAIN` with the value `yourband.com` (**Settings → Secrets and variables → Actions → Variables**), then run **Deploy** again.
+
+With `SITE_DOMAIN` set, `www.yourband.com` redirects to `yourband.com`, and link previews and shared song links name your domain. Deploys never add or remove custom domains, so the domain stays attached through every update. Without `SITE_DOMAIN`, nothing changes.
+
 ### Connect your AI agent
 
-Let an AI agent (Claude, Grok, ChatGPT, Cursor or your own bot) manage your songs for you: find a song and add its lyrics, read lyrics back, add takes, pick the primary take, release songs, organize albums.
+Let an AI agent (Claude, Grok, ChatGPT, Cursor or your own bot) manage your songs for you: find a song and add its lyrics, read lyrics back, add takes, pick the primary take, release songs, organize albums, update your bio, links and photo, and export your fans.
 
 1. Sign in and open **Setup → Agents**.
 2. Name a key after the agent (say "Grok") and click **Create**. Copy the key: it's shown only once.

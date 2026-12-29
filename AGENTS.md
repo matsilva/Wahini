@@ -19,6 +19,8 @@ Audetic Takes is one product in the Audetic suite. One deployment serves one art
 - **Release status**: `Private`, `Shadow` or `Released`. The UI calls `Shadow` a **Teaser**: it is listed publicly but greyed out and unplayable.
 - **Lyric version**: an immutable snapshot. Saving lyrics always adds a version and never edits one.
 - **Viewer**: who is looking. `Artist` (credentials from deploy secrets), `Fan` (a row in `fans`) or `Visitor`.
+- **Profile**: what the public page says about the artist: name, tagline, bio, links (label + URL; the platform and icon are read from the hostname by `src/shared/links.ts`, never stored) and one photo (R2 `photos/<id>`, a new id per photo, served immutable at `/api/photos/<id>`).
+- **Site domain**: the optional `SITE_DOMAIN` (`src/shared/siteDomain.ts`). It names canonical URLs and makes www redirect to the bare domain. Deploys never manage custom domains (`alchemy.run.ts` leaves `domain` unset on purpose); the artist attaches them once in Cloudflare.
 - **Deck**: the recorder (`src/deck.ts`). **Stash**: the on-device IndexedDB outbox for takes that are not uploaded yet (`src/stash.ts`).
 
 ### Layout

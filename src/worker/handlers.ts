@@ -69,6 +69,9 @@ const StudioHandlers = HttpApiBuilder.group(AudeticApi, 'studio', handlers =>
     .handle('updateProfile', ({ payload }) =>
       Effect.andThen(requireArtist, Studio.updateProfile(payload)),
     )
+    .handle('removeProfilePhoto', () =>
+      Effect.andThen(requireArtist, Studio.removePhoto),
+    )
     .handle('recorderSettings', () =>
       Effect.andThen(requireArtist, Studio.recorderSettings),
     )

@@ -18,6 +18,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import {
   type Conflict,
   type Invalid,
+  MAX_PHOTO_BYTES,
   type NotFound,
   type StudioGroup,
   UploadedTake,
@@ -30,8 +31,9 @@ import {
   Fan,
   LyricVersion,
   LyricVersionId,
+  MAX_BIO_LENGTH,
   MAX_COUNT_IN_SECONDS,
-  Profile,
+  type Profile,
   RecorderSettings,
   ReleaseStatus,
   Song,
@@ -41,6 +43,13 @@ import {
   TakeId,
   TakeSource,
 } from '../shared/domain'
+import {
+  MAX_LINKS,
+  MAX_LINK_LABEL_LENGTH,
+  linkPlatform,
+  linkPlatformName,
+} from '../shared/links'
+import { canonicalOrigin, siteDomainHostname } from '../shared/siteDomain'
 import { fileExtension, takeFileName } from '../shared/takeFile'
 import { AUDIO_LINK_TTL, signedAudioLink } from './audioLinks'
 import { authenticateAgentKey, bearerToken } from './auth'
@@ -486,13 +495,33 @@ const RenameAlbum = artistTool(
   EDIT,
 )
 
+const ProfileLinkResult = Schema.Struct({
+  label: Schema.String,
+  url: Schema.String,
+  platform: Schema.String.annotate({
+    description:
+      'What the URL points at, read from its hostname: Instagram, TikTok, YouTube, Spotify, Apple Music, Bandcamp, SoundCloud, Facebook, Email or Website. The public page shows that platform’s icon.',
+  }),
+})
+
+const ProfileResult = Schema.Struct({
+  name: Schema.String,
+  tagline: Schema.String,
+  bio: Schema.String,
+  links: Schema.Array(ProfileLinkResult),
+  photoUrl: Schema.NullOr(Schema.String).annotate({
+    description: 'The band photo’s public URL, or null when there is none.',
+  }),
+  publicPageUrl: Schema.String,
+})
+
 const GetProfile = artistTool(
   'get_profile',
   {
     description:
-      'The artist profile shown on the public page: the artist or band name and a one-line tagline.',
+      'The artist profile on the public page: the artist or band name, a one-line tagline, a short bio, links to the artist elsewhere (socials, streaming, shop, booking email) in display order, and the band photo.',
     parameters: Tool.EmptyParams,
-    success: Profile,
+    success: ProfileResult,
   },
   READ,
 )
@@ -500,8 +529,7 @@ const GetProfile = artistTool(
 const UpdateProfile = artistTool(
   'update_profile',
   {
-    description:
-      'Change the artist profile. Send only the fields to change. The name cannot be empty; an empty tagline clears it.',
+    description: `Change the artist profile. Send only the fields to change. The name cannot be empty; an empty tagline or bio clears it. \`links\` replaces the whole list, in display order (up to ${MAX_LINKS}): to add or remove one link, get_profile first and send the full new list; [] removes them all. A link's icon is picked from its URL (Instagram, TikTok, YouTube, Spotify, Apple Music, Bandcamp, SoundCloud, Facebook; an email address becomes a mailto: booking link; anything else gets a plain link icon). Set the photo with set_profile_photo_from_url or set_profile_photo_from_base64.`,
     parameters: Schema.Struct({
       name: Schema.optionalKey(
         Schema.String.annotate({ description: 'The artist or band name.' }),
@@ -509,10 +537,80 @@ const UpdateProfile = artistTool(
       tagline: Schema.optionalKey(
         Schema.String.annotate({ description: 'A one-line tagline.' }),
       ),
+      bio: Schema.optionalKey(
+        Schema.String.annotate({
+          description: `A short bio in plain text, a few sentences (at most ${MAX_BIO_LENGTH} characters). Shown in an About panel below the music. Line breaks are kept.`,
+        }),
+      ),
+      links: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            label: Schema.optionalKey(
+              Schema.String.annotate({
+                description: `Optional name to show, at most ${MAX_LINK_LABEL_LENGTH} characters, such as "Tickets". Defaults to the platform's name.`,
+              }),
+            ),
+            url: Schema.String.annotate({
+              description:
+                'A web address (https:// is added when missing) or an email address for booking.',
+            }),
+          }),
+        ).annotate({
+          description: 'The complete list of links, in display order.',
+        }),
+      ),
     }),
-    success: Profile,
+    success: ProfileResult,
   },
   EDIT,
+)
+
+const PHOTO_HINT = `JPEG, PNG or WebP, at most ${MAX_PHOTO_BYTES / 1024 / 1024} MB; about 1600 pixels on the long side is plenty. It shows in the public page's display and as the preview image when the page or a song is shared. Replaces (and deletes) the current photo.`
+
+const PHOTO_CHANGE: Hints = {
+  readOnly: false,
+  destructive: true,
+  idempotent: false,
+}
+
+const SetProfilePhotoFromUrl = artistTool(
+  'set_profile_photo_from_url',
+  {
+    description: `Download an image from a public http(s) URL and make it the band photo. ${PHOTO_HINT}`,
+    parameters: Schema.Struct({
+      url: Schema.String.annotate({
+        description: 'An http:// or https:// URL that serves the image file.',
+      }),
+    }),
+    success: ProfileResult,
+  },
+  { ...PHOTO_CHANGE, openWorld: true },
+)
+
+const SetProfilePhotoFromBase64 = artistTool(
+  'set_profile_photo_from_base64',
+  {
+    description: `Make an image, sent inline as base64, the band photo. ${PHOTO_HINT}`,
+    parameters: Schema.Struct({
+      imageBase64: Schema.String.annotate({
+        description:
+          'The image file bytes, base64 encoded. A data: URL prefix is accepted.',
+      }),
+    }),
+    success: ProfileResult,
+  },
+  PHOTO_CHANGE,
+)
+
+const RemoveProfilePhoto = artistTool(
+  'remove_profile_photo',
+  {
+    description:
+      'Remove the band photo and delete it. The public page goes back to its decorative level meter, and link previews to the app icon.',
+    parameters: Tool.EmptyParams,
+    success: ProfileResult,
+  },
+  DELETE,
 )
 
 const GetRecorderSettings = artistTool(
@@ -547,6 +645,21 @@ const ListFans = artistTool(
       'List the fans who signed up on the public page, newest first, with their contact details. This is personal data: share it only with the artist.',
     parameters: Tool.EmptyParams,
     success: Schema.Struct({ fans: Schema.Array(Fan) }),
+  },
+  READ,
+)
+
+const ExportFans = artistTool(
+  'export_fans',
+  {
+    description:
+      'The fan list as a CSV file (columns: Email, Full name, First name, Last name, Username, Phone, Address line 1, Address line 2, City, Region, Postal code, Country, Joined), ready to import into a mailing tool such as Mailchimp or Buttondown, or to open in a spreadsheet. Returns the file text with a suggested file name. This is personal data: hand it only to the artist.',
+    parameters: Tool.EmptyParams,
+    success: Schema.Struct({
+      fileName: Schema.String,
+      fanCount: Schema.Number,
+      csv: Schema.String,
+    }),
   },
   READ,
 )
@@ -597,9 +710,13 @@ export const ArtistTools = Toolkit.make(
   RenameAlbum,
   GetProfile,
   UpdateProfile,
+  SetProfilePhotoFromUrl,
+  SetProfilePhotoFromBase64,
+  RemoveProfilePhoto,
   GetRecorderSettings,
   UpdateRecorderSettings,
   ListFans,
+  ExportFans,
   GetSongLink,
   GetPublicCatalog,
 )
@@ -653,6 +770,32 @@ const requestOrigin = Effect.gen(function* () {
     onSome: url => Effect.succeed(url.origin),
   })
 })
+
+// The origin public links name: the artist's own domain when SITE_DOMAIN is
+// set, else the address this request came in on.
+const linkOrigin = Effect.gen(function* () {
+  const env = yield* Env
+  return canonicalOrigin(
+    yield* requestOrigin,
+    siteDomainHostname(env.SITE_DOMAIN),
+  )
+})
+
+const toProfileResult = (profile: Profile) =>
+  Effect.map(linkOrigin, origin => ({
+    name: profile.name,
+    tagline: profile.tagline,
+    bio: profile.bio,
+    links: Array.map(profile.links, link => ({
+      label: link.label,
+      url: link.url,
+      platform: linkPlatformName(linkPlatform(link.url)),
+    })),
+    photoUrl: Option.getOrNull(
+      Option.map(profile.maybePhotoUrl, path => `${origin}${path}`),
+    ),
+    publicPageUrl: `${origin}/`,
+  }))
 
 const DOWNLOAD_TIMEOUT = Duration.minutes(2)
 
@@ -753,31 +896,98 @@ const downloadAudio = (url: string) =>
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/_-]*={0,2}$/
 
-const decodeBase64Audio = (input: string) =>
+interface Base64Limits {
+  readonly field: string
+  readonly maxBytes: number
+  readonly tooLarge: string
+}
+
+const decodeBase64 = (input: string, limits: Base64Limits) =>
   Effect.gen(function* () {
     const data = input.replace(/^data:[^,]*,/, '').replace(/\s+/g, '')
-    if (Math.floor((data.length * 3) / 4) > MAX_BASE64_BYTES + 2) {
-      return yield* new ToolError({
-        message: `Inline audio is limited to ${MAX_BASE64_BYTES / 1024 / 1024} MB. Use add_take_from_url for larger files.`,
-      })
+    const tooLarge = new ToolError({ message: limits.tooLarge })
+    if (Math.floor((data.length * 3) / 4) > limits.maxBytes + 2) {
+      return yield* tooLarge
     }
+    const invalid = new ToolError({
+      message: `${limits.field} is not valid base64.`,
+    })
     if (!BASE64_PATTERN.test(data)) {
-      return yield* new ToolError({
-        message: 'audioBase64 is not valid base64.',
-      })
+      return yield* invalid
     }
     const bytes = yield* Effect.try({
       try: () => fromBase64Url(data),
-      catch: () =>
-        new ToolError({ message: 'audioBase64 is not valid base64.' }),
+      catch: () => invalid,
     })
-    if (bytes.byteLength > MAX_BASE64_BYTES) {
-      return yield* new ToolError({
-        message: `Inline audio is limited to ${MAX_BASE64_BYTES / 1024 / 1024} MB. Use add_take_from_url for larger files.`,
-      })
+    if (bytes.byteLength > limits.maxBytes) {
+      return yield* tooLarge
     }
     return bytes
   })
+
+const decodeBase64Audio = (input: string) =>
+  decodeBase64(input, {
+    field: 'audioBase64',
+    maxBytes: MAX_BASE64_BYTES,
+    tooLarge: `Inline audio is limited to ${MAX_BASE64_BYTES / 1024 / 1024} MB. Use add_take_from_url for larger files.`,
+  })
+
+const decodeBase64Image = (input: string) =>
+  decodeBase64(input, {
+    field: 'imageBase64',
+    maxBytes: MAX_PHOTO_BYTES,
+    tooLarge: Studio.photoTooLarge.message,
+  })
+
+const PHOTO_DOWNLOAD_TIMEOUT = Duration.seconds(30)
+
+const downloadImage = (url: string) =>
+  Effect.gen(function* () {
+    const parsed = yield* Effect.try({
+      try: () => new URL(url),
+      catch: () => new ToolError({ message: 'That is not a valid URL.' }),
+    })
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return yield* new ToolError({
+        message: 'Only http:// and https:// URLs can be downloaded.',
+      })
+    }
+    const response = yield* Effect.tryPromise({
+      try: signal => fetch(parsed, { redirect: 'follow', signal }),
+      catch: () =>
+        new ToolError({ message: `Could not download ${parsed.href}.` }),
+    })
+    if (!response.ok) {
+      yield* Effect.promise(() => response.body?.cancel() ?? Promise.resolve())
+      return yield* new ToolError({
+        message: `Downloading the image failed: the server answered HTTP ${response.status}.`,
+      })
+    }
+    const declaredLength = Number(response.headers.get('content-length') ?? '0')
+    if (declaredLength > MAX_PHOTO_BYTES) {
+      yield* Effect.promise(() => response.body?.cancel() ?? Promise.resolve())
+      return yield* Studio.photoTooLarge
+    }
+    const download = yield* Effect.tryPromise({
+      try: () => readCapped(response.body, MAX_PHOTO_BYTES),
+      catch: () =>
+        new ToolError({ message: 'The download was interrupted. Try again.' }),
+    })
+    if (download._tag === 'TooLarge') {
+      return yield* Studio.photoTooLarge
+    }
+    return download.bytes
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: PHOTO_DOWNLOAD_TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new ToolError({
+            message: 'The download took too long and was stopped.',
+          }),
+        ),
+    }),
+  )
 
 interface NewTakeParams {
   readonly songId?: SongId
@@ -989,18 +1199,47 @@ const ArtistToolHandlers = ArtistTools.toLayer({
   rename_album: ({ albumId, title }) =>
     asTool(Studio.renameAlbum(albumId, title)),
 
-  get_profile: () => asTool(Studio.profile),
+  get_profile: () => asTool(Effect.flatMap(Studio.profile, toProfileResult)),
 
-  update_profile: ({ name, tagline }) =>
+  update_profile: ({ name, tagline, bio, links }) =>
     asTool(
       Effect.gen(function* () {
         const current = yield* Studio.profile
-        return yield* Studio.updateProfile({
+        const saved = yield* Studio.updateProfile({
           name: name ?? current.name,
           tagline: tagline ?? current.tagline,
+          ...(bio === undefined ? {} : { bio }),
+          ...(links === undefined
+            ? {}
+            : {
+                links: Array.map(links, link => ({
+                  label: link.label ?? '',
+                  url: link.url,
+                })),
+              }),
         })
+        return yield* toProfileResult(saved)
       }),
     ),
+
+  set_profile_photo_from_url: ({ url }) =>
+    asTool(
+      downloadImage(url).pipe(
+        Effect.flatMap(Studio.setPhoto),
+        Effect.flatMap(toProfileResult),
+      ),
+    ),
+
+  set_profile_photo_from_base64: ({ imageBase64 }) =>
+    asTool(
+      decodeBase64Image(imageBase64).pipe(
+        Effect.flatMap(Studio.setPhoto),
+        Effect.flatMap(toProfileResult),
+      ),
+    ),
+
+  remove_profile_photo: () =>
+    asTool(Effect.flatMap(Studio.removePhoto, toProfileResult)),
 
   get_recorder_settings: () => asTool(Studio.recorderSettings),
 
@@ -1009,9 +1248,11 @@ const ArtistToolHandlers = ArtistTools.toLayer({
 
   list_fans: () => asTool(Effect.map(Studio.listFans, fans => ({ fans }))),
 
+  export_fans: () => asTool(Studio.fansCsv),
+
   get_song_link: ({ songId }) =>
     asTool(
-      Effect.flatMap(requestOrigin, origin => Studio.songLink(songId, origin)),
+      Effect.flatMap(linkOrigin, origin => Studio.songLink(songId, origin)),
     ),
 
   get_public_catalog: () => asTool(Studio.catalog),
@@ -1027,11 +1268,11 @@ Vocabulary:
 - Lyrics are versioned. save_lyrics always adds a new version holding the complete text; earlier versions are kept and never edited. "The lyrics" means the newest version.
 - Album: an ordered collection of songs. Songs not on an album are singles.
 - Release status: Private (only the artist sees it), Shadow (shown publicly greyed out as "coming soon", not playable), Released (the public can play its primary take). get_public_catalog shows exactly what the public sees.
-- Profile: the artist or band name and a one-line tagline on the public page.
+- Profile: what the public page says about the artist: the artist or band name, a one-line tagline, a short bio, links to the artist elsewhere (socials, streaming, shop, booking email; each gets its platform's icon) and one band photo, which is also the preview image when the page or a song is shared.
 - Fans: people who signed up on the public page; their contact details are private.
 - Recorder settings: the count-in, a silent countdown in seconds before the app's recorder starts a take (default 3, 0 turns it off).
 
-Tips: find ids with list_songs (filter by title with "query") and list_albums. get_song shows a song's takes and lyrics. To hear or hand off a take's audio, get_take_audio_link returns a temporary URL. To share a song with fans, get_song_link returns its public link. Add audio with add_take_from_url (files up to 95 MB) or add_take_from_base64 (short clips up to 10 MB). Timestamps are Unix epoch milliseconds. Errors come back as tool errors with a message saying what to fix.`
+Tips: find ids with list_songs (filter by title with "query") and list_albums. get_song shows a song's takes and lyrics. To hear or hand off a take's audio, get_take_audio_link returns a temporary URL. To share a song with fans, get_song_link returns its public link. To move the fan list into a mailing tool, export_fans returns it as CSV. Add audio with add_take_from_url (files up to 95 MB) or add_take_from_base64 (short clips up to 10 MB). Timestamps are Unix epoch milliseconds. Errors come back as tool errors with a message saying what to fix.`
 
 const unauthorized = (message: string) =>
   HttpServerResponse.jsonUnsafe(
@@ -1073,7 +1314,7 @@ export const McpRoutes = <E>(services: Layer.Layer<Store | Env, E>) =>
     name: 'Audetic Takes',
     version: '1.0.0',
     description:
-      'Manage an artist’s songs, takes (audio), versioned lyrics, albums, releases, profile and fans.',
+      'Manage an artist’s songs, takes (audio), versioned lyrics, albums, releases, public profile (bio, links, photo) and fans.',
     instructions: INSTRUCTIONS,
     path: mcpPath,
     protocols: [McpProtocol.v2026_07_28],
@@ -1102,16 +1343,23 @@ export const studioToolCoverage: Record<
   createAlbum: ['create_album'],
   renameAlbum: ['rename_album'],
   updateProfile: ['update_profile', 'get_profile'],
+  removeProfilePhoto: ['remove_profile_photo'],
   recorderSettings: ['get_recorder_settings'],
   updateRecorderSettings: ['update_recorder_settings'],
   fans: ['list_fans'],
 }
 
-// The audio routes in ./audio.ts, the public catalog and the song links
-// served by ./songPage.ts.
+// The audio routes in ./audio.ts, the photo upload in ./photo.ts, the fan
+// export in ./fanExport.ts, the public catalog and the song links served by
+// ./songPage.ts.
 export const otherToolCoverage = {
   uploadTake: ['add_take_from_url', 'add_take_from_base64'],
   takeAudio: ['get_take_audio_link'],
+  uploadProfilePhoto: [
+    'set_profile_photo_from_url',
+    'set_profile_photo_from_base64',
+  ],
+  fansCsv: ['export_fans'],
   catalog: ['get_public_catalog'],
   songPage: ['get_song_link'],
 } satisfies Record<string, ReadonlyArray<ArtistToolName>>

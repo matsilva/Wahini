@@ -3,8 +3,13 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 import { Http } from 'foldkit'
 
-import { AudeticApi, UploadedTake, takeUploadPath } from './shared/api'
-import { type SongId, type TakeSource } from './shared/domain'
+import {
+  AudeticApi,
+  UploadedTake,
+  profilePhotoPath,
+  takeUploadPath,
+} from './shared/api'
+import { Profile, type SongId, type TakeSource } from './shared/domain'
 import { isWebmMimeType, normalizeWebmOpus } from './shared/webm'
 
 export type ApiClient = HttpApiClient.ForApi<typeof AudeticApi>
@@ -132,6 +137,39 @@ export const uploadTake = (upload: TakeUpload) =>
       })
     }
     return yield* HttpClientResponse.schemaBodyJson(UploadedTake)(response)
+  }).pipe(Effect.provide(Http.layer))
+
+// PROFILE PHOTO
+
+// Sends an image already shrunk by ./photoResize.ts. Answers with the saved
+// profile, whose `maybePhotoUrl` names the new photo.
+export const uploadProfilePhoto = (image: Blob) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const baseUrl = yield* origin
+    const bytes = new Uint8Array(
+      yield* Effect.promise(() => image.arrayBuffer()),
+    )
+    const response = yield* client.execute(
+      HttpClientRequest.put(`${baseUrl}${profilePhotoPath}`).pipe(
+        HttpClientRequest.bodyUint8Array(bytes, image.type || 'image/jpeg'),
+      ),
+    )
+    if (response.status !== 200) {
+      const maybeMessage = yield* HttpClientResponse.schemaBodyJson(ErrorBody)(
+        response,
+      ).pipe(
+        Effect.map(body => Option.some(body.error)),
+        Effect.orElseSucceed(() => Option.none<string>()),
+      )
+      return yield* new UploadFailed({
+        message: Option.getOrElse(
+          maybeMessage,
+          () => 'The photo didn’t upload.',
+        ),
+      })
+    }
+    return yield* HttpClientResponse.schemaBodyJson(Profile)(response)
   }).pipe(Effect.provide(Http.layer))
 
 // NOTE: Uploaded files report no duration until the browser reads their metadata.

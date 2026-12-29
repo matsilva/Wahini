@@ -18,7 +18,13 @@ const nightDrive = SongId.make('song-night-drive')
 const ghosts = SongId.make('song-ghosts')
 
 const catalog: Catalog = {
-  profile: { name: 'The Wrens', tagline: '' },
+  profile: {
+    name: 'The Wrens',
+    tagline: '',
+    bio: '',
+    links: [],
+    maybePhotoUrl: Option.none(),
+  },
   albums: [],
   singles: [
     PublicTrack.Playable({

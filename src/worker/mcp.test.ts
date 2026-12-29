@@ -91,6 +91,19 @@ describe('MCP tool hints', () => {
     })
     expect(hints('delete_song')).toEqual({ readOnly: false, destructive: true })
     expect(hints('delete_take')).toEqual({ readOnly: false, destructive: true })
+    expect(hints('export_fans')).toEqual({ readOnly: true, destructive: false })
+    expect(hints('update_profile')).toEqual({
+      readOnly: false,
+      destructive: false,
+    })
+    expect(hints('remove_profile_photo')).toEqual({
+      readOnly: false,
+      destructive: true,
+    })
+    expect(hints('set_profile_photo_from_url')).toEqual({
+      readOnly: false,
+      destructive: true,
+    })
   })
 })
 

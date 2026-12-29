@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Your band page.** Under **Setup → Profile** you can now add:
+  - **A band photo.** It shows at the top of your public page, and as the picture when someone shares your page or a song. Pick any photo from your phone or computer: the app shrinks it before uploading.
+  - **A short bio**, shown in an **About** panel under your music.
+  - **Your links**: Instagram, TikTok, YouTube, Spotify, Apple Music, Bandcamp, SoundCloud, Facebook, a booking email, or any website. Each shows as an icon under your name, picked from the address you paste. Reorder them with **↑**.
+    Leave any of these empty and the page looks just as it did.
+- **Your home page now shares as you.** Paste your page's address into a message or a post and the preview shows your name, tagline and photo, not "Audetic Takes". Search engines see the same.
+- **Download your fans.** **Setup → Fans → ↓ CSV** saves the whole list as a spreadsheet file, ready to import into Mailchimp, Buttondown or any mailing tool.
+- **Use your own domain** (optional). Attach it to your app in Cloudflare and set the repository variable `SITE_DOMAIN`. `www` then redirects to your bare domain, and shared links name it. The README's "Use your own domain" section walks through it. If you don't set it, nothing changes.
+- AI agents can do all of this too: `update_profile` now covers your bio and links, `set_profile_photo_from_url`, `set_profile_photo_from_base64` and `remove_profile_photo` manage the photo, and `export_fans` returns your fan list as CSV.
+
+### Changed
+
+- This update changes the Deploy workflow (to pass `SITE_DOMAIN`), so on forks without `AUDETIC_SYNC_TOKEN` it arrives as an issue: click **Sync fork → Update branch** on your fork's page to install it.
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed

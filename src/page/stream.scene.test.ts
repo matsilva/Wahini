@@ -1,12 +1,14 @@
 import { Option } from 'effect'
 import {
   Command,
+  altText,
   click,
   expect,
   expectOutMessage,
   given,
   role,
   scene,
+  selector,
   text,
   withViewInputs,
 } from 'foldkit/scene'
@@ -33,7 +35,13 @@ const ghosts = SongId.make('song-ghosts')
 const nightDriveTake = TakeId.make('take-1')
 
 const catalog: Catalog = {
-  profile: { name: 'The Wrens', tagline: '' },
+  profile: {
+    name: 'The Wrens',
+    tagline: '',
+    bio: '',
+    links: [],
+    maybePhotoUrl: Option.none(),
+  },
   albums: [],
   singles: [
     PublicTrack.Playable({
@@ -123,6 +131,60 @@ describe('public page song links', () => {
       expect(
         text('Link copied. Paste it anywhere to share this song.'),
       ).toExist(),
+    )
+  })
+})
+
+const bandPage = (profile: Partial<Catalog['profile']>) =>
+  update(
+    init(Option.none()).model,
+    Message.SucceededLoadCatalog({
+      catalog: { ...catalog, profile: { ...catalog.profile, ...profile } },
+    }),
+  ).model
+
+describe('the band page', () => {
+  test('shows the photo, a link icon per link and the bio', () => {
+    scene(
+      { update, view: streamView },
+      given(
+        bandPage({
+          bio: 'Three friends and a van.',
+          links: [
+            { label: '', url: 'https://instagram.com/wrens' },
+            { label: 'Booking', url: 'mailto:book@wrens.example' },
+          ],
+          maybePhotoUrl: Option.some('/api/photos/abc'),
+        }),
+      ),
+      expect(altText('The Wrens')).toHaveAttr('src', '/api/photos/abc'),
+      expect(role('link', { name: 'Instagram' })).toHaveAttr(
+        'href',
+        'https://instagram.com/wrens',
+      ),
+      expect(role('link', { name: 'Instagram' })).toHaveAttr(
+        'target',
+        '_blank',
+      ),
+      expect(role('link', { name: 'Booking' })).toHaveAttr(
+        'href',
+        'mailto:book@wrens.example',
+      ),
+      expect(role('region', { name: 'About' })).toContainText(
+        'Three friends and a van.',
+      ),
+    )
+  })
+
+  test('still looks finished with no photo, links or bio', () => {
+    scene(
+      { update, view: streamView },
+      given(loaded(Option.none())),
+      expect(role('heading', { name: 'The Wrens' })).toExist(),
+      expect(selector('img')).toBeAbsent(),
+      expect(role('list', { name: 'Links' })).toBeAbsent(),
+      expect(role('region', { name: 'About' })).toBeAbsent(),
+      expect(role('button', { name: '▶ Play all' })).toExist(),
     )
   })
 })

@@ -6,6 +6,7 @@ import { defineMessageUnion } from 'foldkit/message'
 import { modifyFields } from 'foldkit/struct'
 
 import { describeFailure, withApi } from '../api'
+import { linkIconView } from '../linkIcons'
 import { Track } from '../player'
 import { joinRouter } from '../route'
 import {
@@ -16,6 +17,8 @@ import {
 } from '../shareLink'
 import {
   Catalog,
+  type Profile,
+  type ProfileLink,
   PublicTrack,
   type PublicTrack as PublicTrackType,
   SongId,
@@ -25,6 +28,7 @@ import {
   formatDuration,
   publicTracks,
 } from '../shared/domain'
+import { linkDisplayName, linkPlatform } from '../shared/links'
 import { asyncView, indexLabel } from '../ui'
 
 // MODEL
@@ -539,6 +543,93 @@ const meterView = (seed: string, h: HtmlBuilder<Message>): Html => {
   )
 }
 
+// The band photo takes the meter's place in the display when there is one.
+const photoView = (
+  photoUrl: string,
+  name: string,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [
+      h.Class(
+        'relative min-h-36 flex-1 overflow-hidden rounded-md sm:min-h-44',
+      ),
+    ],
+    [
+      h.img([
+        h.Src(photoUrl),
+        h.Alt(name),
+        h.Decoding('async'),
+        h.Class('absolute inset-0 size-full object-cover'),
+      ]),
+    ],
+  )
+
+const displayVisualView = (profile: Profile, h: HtmlBuilder<Message>): Html =>
+  Option.match(profile.maybePhotoUrl, {
+    onNone: () => meterView(profile.name, h),
+    onSome: photoUrl => photoView(photoUrl, profile.name, h),
+  })
+
+// The artist's links as a row of icons in the display. An email link is for
+// booking, so it opens the mail app instead of a new tab.
+const linksView = (
+  links: ReadonlyArray<ProfileLink>,
+  h: HtmlBuilder<Message>,
+): Html =>
+  Array.match(links, {
+    onEmpty: () => h.empty,
+    onNonEmpty: nonEmptyLinks =>
+      h.ul(
+        [h.Class('mt-3 flex flex-wrap gap-1'), h.AriaLabel('Links')],
+        Array.map(nonEmptyLinks, link => {
+          const platform = linkPlatform(link.url)
+          const name = linkDisplayName(link)
+          return h.keyed('li')(
+            link.url,
+            [],
+            [
+              h.a(
+                [
+                  h.Href(link.url),
+                  ...(platform === 'Email'
+                    ? []
+                    : [h.Target('_blank'), h.Rel('noopener noreferrer me')]),
+                  h.AriaLabel(name),
+                  h.Title(name),
+                  h.Class(
+                    'flex size-9 items-center justify-center rounded-md text-lcd-ink/80 ring-1 ring-lcd-ink/15 hover:text-signal hover:ring-signal/60',
+                  ),
+                ],
+                [linkIconView(platform, 'size-[18px]', h)],
+              ),
+            ],
+          )
+        }),
+      ),
+  })
+
+const aboutView = (profile: Profile, h: HtmlBuilder<Message>): Html =>
+  String.isEmpty(profile.bio)
+    ? h.empty
+    : h.section(
+        [h.Class('panel px-4 py-3'), h.AriaLabelledBy('about-heading')],
+        [
+          h.h2(
+            [h.Id('about-heading'), h.Class('font-medium tracking-tight')],
+            ['About'],
+          ),
+          h.p(
+            [
+              h.Class(
+                'mt-2 text-sm leading-relaxed whitespace-pre-line text-ink-soft',
+              ),
+            ],
+            [profile.bio],
+          ),
+        ],
+      )
+
 const catalogView = (
   model: Model,
   catalog: Catalog,
@@ -591,7 +682,7 @@ const catalogView = (
               fanCallView(viewer, h),
             ],
           ),
-          meterView(catalog.profile.name, h),
+          displayVisualView(catalog.profile, h),
           h.div(
             [h.Class('min-w-0')],
             [
@@ -619,6 +710,7 @@ const catalogView = (
                     ],
                     [stats],
                   ),
+              linksView(catalog.profile.links, h),
             ],
           ),
         ],
@@ -651,6 +743,7 @@ const catalogView = (
               trackListView(catalog.singles, context, h),
             ],
           ),
+      aboutView(catalog.profile, h),
       // DOCK: Play all stays in thumb reach while the list scrolls (sticky).
       // Once something plays, the player bar takes this spot with its own
       // transport, so the dock steps aside.

@@ -2,11 +2,22 @@
 // routes and the MCP tools. Callers check that the viewer is the artist; these
 // functions hold the rules.
 
-import { Array, Data, Effect, Option, Order, String } from 'effect'
+import {
+  Array,
+  Clock,
+  Data,
+  Effect,
+  Option,
+  Order,
+  Result,
+  String,
+} from 'effect'
 
 import {
   Invalid,
+  MAX_PHOTO_BYTES,
   NotFound,
+  type ProfileDraft,
   type SongChanges,
   type UploadedTake,
   songPagePath,
@@ -14,8 +25,8 @@ import {
 import {
   type AlbumId,
   type Catalog,
+  MAX_BIO_LENGTH,
   MAX_COUNT_IN_SECONDS,
-  type Profile,
   PublicTrack,
   type PublicTrack as PublicTrackType,
   type RecorderSettings,
@@ -27,9 +38,11 @@ import {
   type TakeSource,
   findPublicTrack,
 } from '../shared/domain'
+import { fansCsvFileName, fansToCsv } from '../shared/fanCsv'
+import { cleanLinks } from '../shared/links'
 import { Env } from './env'
 import { playableAudio, playbackMetadata } from './playableAudio'
-import { Store } from './store'
+import { PHOTO_KEY_PREFIX, Store } from './store'
 
 // HELPERS
 
@@ -309,20 +322,121 @@ export const renameAlbum = (albumId: AlbumId, title: string) =>
 
 export const profile = Store.use(store => store.profile)
 
-export const updateProfile = (next: Profile) =>
+export const updateProfile = (draft: ProfileDraft) =>
   Effect.gen(function* () {
     const store = yield* Store
-    const name = String.trim(next.name)
+    const name = String.trim(draft.name)
     if (String.isEmpty(name)) {
       return yield* new Invalid({
         message: 'Your artist name cannot be empty.',
       })
     }
+    const current = yield* store.profile
+    const bio = draft.bio === undefined ? current.bio : String.trim(draft.bio)
+    if (bio.length > MAX_BIO_LENGTH) {
+      return yield* new Invalid({
+        message: `Keep the bio under ${MAX_BIO_LENGTH} characters (it has ${bio.length}).`,
+      })
+    }
+    const links = yield* Result.match(
+      draft.links === undefined
+        ? Result.succeed(current.links)
+        : cleanLinks(draft.links),
+      {
+        onSuccess: Effect.succeed,
+        onFailure: message => Effect.fail(new Invalid({ message })),
+      },
+    )
     return yield* store.saveProfile({
       name,
-      tagline: String.trim(next.tagline),
+      tagline: String.trim(draft.tagline),
+      bio,
+      links,
     })
   })
+
+// PROFILE PHOTO
+// NOTE: The browser shrinks a photo (about 1600 px) before sending it, but
+// agents may not, hence the cap. The type is read from the file's first
+// bytes, so what is served is always the image it claims to be.
+
+const sniffImageType = (bytes: Uint8Array): Option.Option<string> => {
+  const startsWith = (offset: number, signature: ReadonlyArray<number>) =>
+    signature.every((byte, index) => bytes[offset + index] === byte)
+  if (startsWith(0, [0xff, 0xd8, 0xff])) {
+    return Option.some('image/jpeg')
+  }
+  if (startsWith(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return Option.some('image/png')
+  }
+  if (
+    startsWith(0, [0x52, 0x49, 0x46, 0x46]) &&
+    startsWith(8, [0x57, 0x45, 0x42, 0x50])
+  ) {
+    return Option.some('image/webp')
+  }
+  return Option.none()
+}
+
+export const photoTooLarge = new UploadRejected({
+  status: 413,
+  message: `Photos are limited to ${MAX_PHOTO_BYTES / 1024 / 1024} MB. Use a smaller image (about 1600 pixels wide is plenty).`,
+})
+
+const deleteStoredPhoto = (maybeKey: Option.Option<string>) =>
+  Effect.gen(function* () {
+    const env = yield* Env
+    if (Option.isSome(maybeKey)) {
+      const key = maybeKey.value
+      yield* Effect.tryPromise(() => env.AUDIO.delete(key)).pipe(
+        Effect.catchCause(cause =>
+          Effect.logWarning('Could not delete the old photo', cause),
+        ),
+      )
+    }
+  })
+
+// Stores a new band photo and makes it the profile's photo. The old one is
+// deleted.
+export const setPhoto = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const env = yield* Env
+    const store = yield* Store
+    if (bytes.byteLength === 0) {
+      return yield* new UploadRejected({
+        status: 400,
+        message: 'The image file is empty.',
+      })
+    }
+    if (bytes.byteLength > MAX_PHOTO_BYTES) {
+      return yield* photoTooLarge
+    }
+    const maybeType = sniffImageType(bytes)
+    if (Option.isNone(maybeType)) {
+      return yield* new UploadRejected({
+        status: 415,
+        message: 'Send a JPEG, PNG or WebP image.',
+      })
+    }
+    const key = `${PHOTO_KEY_PREFIX}${crypto.randomUUID()}`
+    yield* Effect.promise(() =>
+      env.AUDIO.put(key, bytes, {
+        httpMetadata: { contentType: maybeType.value },
+      }),
+    )
+    const previousKey = yield* store.photoKey
+    const saved = yield* store.savePhotoKey(Option.some(key))
+    yield* deleteStoredPhoto(previousKey)
+    return saved
+  })
+
+export const removePhoto = Effect.gen(function* () {
+  const store = yield* Store
+  const previousKey = yield* store.photoKey
+  const saved = yield* store.savePhotoKey(Option.none())
+  yield* deleteStoredPhoto(previousKey)
+  return saved
+})
 
 // RECORDER
 
@@ -347,6 +461,19 @@ export const updateRecorderSettings = (next: RecorderSettings) =>
 // FANS
 
 export const listFans = Store.use(store => store.listFans)
+
+export const fansCsv = Effect.gen(function* () {
+  const store = yield* Store
+  const [fans, profile, now] = yield* Effect.all(
+    [store.listFans, store.profile, Clock.currentTimeMillis],
+    { concurrency: 'unbounded' },
+  )
+  return {
+    fileName: fansCsvFileName(profile.name, now),
+    csv: fansToCsv(fans),
+    fanCount: fans.length,
+  }
+})
 
 // PUBLIC CATALOG
 
