@@ -4,6 +4,7 @@ import {
   canonicalOrigin,
   parseSiteDomain,
   siteDomainHostname,
+  workerFirstRoutes,
   wwwRedirectTarget,
 } from './siteDomain'
 
@@ -72,5 +73,31 @@ describe('canonicalOrigin', () => {
     expect(canonicalOrigin('https://x.workers.dev', null)).toBe(
       'https://x.workers.dev',
     )
+  })
+})
+
+describe('workerFirstRoutes', () => {
+  // Cloudflare's rule: a pattern ending in /* covers everything under it.
+  const covers = (wildcard: string, rule: string) =>
+    wildcard.endsWith('/*') &&
+    wildcard !== rule &&
+    `${rule}/`.startsWith(wildcard.slice(0, -1))
+
+  const redundant = (routes: ReadonlyArray<string>) =>
+    routes.filter(rule =>
+      routes.some(other => !other.startsWith('!') && covers(other, rule)),
+    )
+
+  it('sends the public pages to the Worker', () => {
+    expect(workerFirstRoutes(null)).toEqual(
+      expect.arrayContaining(['/', '/listen/*', '/api/*']),
+    )
+    expect(workerFirstRoutes('wahini.example')).toContain('/*')
+  })
+
+  it('never lists a rule another rule already covers', () => {
+    expect(redundant(workerFirstRoutes(null))).toEqual([])
+    expect(redundant(workerFirstRoutes('wahini.example'))).toEqual([])
+    expect(redundant(['/', '/*'])).toEqual(['/'])
   })
 })
