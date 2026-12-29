@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Deploys with `SITE_DOMAIN` set no longer fail with "Invalid run_worker_first configuration". If your 0.4.0 deploy failed this way, this update deploys it.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

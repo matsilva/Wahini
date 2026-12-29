@@ -4,7 +4,7 @@ import * as Effect from 'effect/Effect'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 
-import { parseSiteDomain } from './src/shared/siteDomain.ts'
+import { parseSiteDomain, workerFirstRoutes } from './src/shared/siteDomain.ts'
 
 // One self-contained deployment per artist or band: a D1 database for the
 // catalog, an R2 bucket for audio, and one Worker that serves the PWA and the
@@ -31,7 +31,7 @@ const siteHostname = Effect.gen(function* () {
       ),
     )
   }
-  return parsed._tag === 'Domain' ? parsed.hostname : ''
+  return parsed._tag === 'Domain' ? parsed.hostname : null
 })
 
 export default Alchemy.Stack(
@@ -61,7 +61,7 @@ export default Alchemy.Stack(
         ),
         ARTIST_USERNAME: Config.String('ARTIST_USERNAME'),
         ARTIST_PASSWORD: Config.Redacted('ARTIST_PASSWORD'),
-        SITE_DOMAIN: siteDomain,
+        SITE_DOMAIN: siteDomain ?? '',
       },
       // NOTE: No `domain` here, on purpose: Alchemy then leaves the Worker's
       // custom domains exactly as they are, so a deploy can never detach the
@@ -76,15 +76,10 @@ export default Alchemy.Stack(
         logs: { enabled: true, invocationLogs: true, headSamplingRate: 1 },
         issues: { enabled: true },
       },
-      // NOTE: `/` is the public page and /listen/* the public page opened on
-      // one song; the Worker adds the artist's or the song's link preview
-      // tags to the app's page. With a domain set, every page load reaches
-      // the Worker (built assets excepted), so www can redirect.
+      // NOTE: See workerFirstRoutes: the Worker adds link preview tags to
+      // the public pages, and redirects www when there is a domain.
       assets: {
-        runWorkerFirst:
-          siteDomain === ''
-            ? ['/', '/api/*', '/mcp', '/llms.txt', '/listen/*']
-            : ['/', '/*', '!/assets/*'],
+        runWorkerFirst: [...workerFirstRoutes(siteDomain)],
       },
     })
 
